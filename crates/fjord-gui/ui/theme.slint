@@ -1,0 +1,54 @@
+// Цветовые палитры, плавная шкала масштабирования и язык интерфейса Fjord VPN v2.
+
+export global Theme {
+    in-out property <bool> dark: true;
+    // Плавный масштаб интерфейса в процентах: 85..130 (шаг 5)
+    in-out property <int> ui-scale-pct: 100;
+    in-out property <bool> en: false;
+
+    // Пропорциональная типографика с высокой читабельностью
+    out property <length> fs-xs: 1px * Math.round(13.0 * ui-scale-pct / 100);
+    out property <length> fs-sm: 1px * Math.round(14.5 * ui-scale-pct / 100);
+    out property <length> fs-base: 1px * Math.round(15.5 * ui-scale-pct / 100);
+    out property <length> fs-card: 1px * Math.round(16.5 * ui-scale-pct / 100);
+    out property <length> fs-h2: 1px * Math.round(19.5 * ui-scale-pct / 100);
+    out property <length> fs-h1: 1px * Math.round(27.0 * ui-scale-pct / 100);
+
+    // Пропорциональные высоты и отступы элементов (масштабируются вместе со шрифтом)
+    out property <length> ctrl-h: 1px * Math.round(40.0 * ui-scale-pct / 100);
+    out property <length> ctrl-h-sm: 1px * Math.round(34.0 * ui-scale-pct / 100);
+    out property <length> card-pad: 1px * Math.round(18.0 * ui-scale-pct / 100);
+    out property <length> row-h: 1px * Math.round(48.0 * ui-scale-pct / 100);
+    out property <length> row-h-2: 1px * Math.round(66.0 * ui-scale-pct / 100);
+    out property <length> core-card-h: 1px * Math.round(80.0 * ui-scale-pct / 100);
+
+    // Палитра с повышенным контрастом текста
+    out property <color> bg: dark ? #0f171f : #eff6f7;
+    out property <color> side: dark ? #131e29 : #fbfefe;
+    out property <color> panel: dark ? #182531 : #ffffff;
+    out property <color> panel-hover: dark ? #1d2d3b : #f4fafb;
+    out property <color> line: dark ? #283a49 : #d3e3e8;
+    out property <color> ink: dark ? #f5f9fd : #0e2530;
+    out property <color> ink-2: dark ? #d8e7f2 : #214352;
+    out property <color> mute: dark ? #adc2d1 : #4a6674;
+    out property <color> accent: dark ? #5ae5c1 : #007864;
+    out property <color> accent-hover: dark ? #75efd0 : #008f77;
+    out property <color> tint: dark ? #193b3a : #d5f4ea;
+    out property <color> on-accent: dark ? #072824 : #ffffff;
+    out property <color> gold: dark ? #ffca66 : #c27800;
+    out property <color> good: dark ? #5de3bd : #007864;
+    out property <color> bad: dark ? #ffc371 : #b55805;
+    out property <color> danger: dark ? #ff7e7e : #cc3333;
+
+    // Спокойное нейтральное выделение текста в полях ввода (вместо красного по умолчанию)
+    out property <color> selection-bg: dark ? #3b5368 : #bfd9e2;
+    out property <color> selection-fg: dark ? #ffffff : #0d2430;
+
+    out property <color> hero-ink: dark ? #ffffff : #102a36;
+    out property <color> hero-sub: dark ? #e0eef7 : #244a59;
+    out property <color> hero-status-on: dark ? #89ffdf : #00745f;
+    out property <color> hero-status-off: dark ? #ffd6a0 : #5b7480;
+    out property <color> hero-btn-bg: dark ? #ffffff22 : #ffffffcc;
+    out property <color> hero-btn-hover: dark ? #ffffff3c : #ffffff;
+    out property <color> hero-btn-border: dark ? #ffffff45 : #102a3629;
+}

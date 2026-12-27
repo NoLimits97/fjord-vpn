@@ -1,0 +1,84 @@
+# Building Fjord VPN from Source
+
+This guide covers building the Rust workspace, running tests, assembling a portable directory, and building the per-user Windows installer (`Fjord-Setup-x64.exe`).
+
+## Prerequisites (Windows x64)
+
+- **Rust toolchain (stable, MSVC target):** `x86_64-pc-windows-msvc` with `rustfmt` and `clippy` components.
+- **Visual Studio Build Tools / Windows SDK:** MSVC C++ build tools for linking Rust binaries on Windows.
+- **For the installer only (`installer/build.ps1`):** Windows PowerShell 5.1+, `.NET Framework 4.x` (`csc.exe`), and `makecab.exe` (all included with Windows 10/11).
+
+## 1. Build the GUI client
+
+```powershell
+cargo build --locked --release -p fjord-gui
+```
+
+The compiled executable is written to:
+
+```text
+target\release\fjord-vpn.exe
+```
+
+## 2. Run formatting, lints, and tests
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+Optional integration tests in `fjord-gui` that bind local ports and exercise real core binaries in isolated temporary directories are marked `#[ignore]`:
+
+```powershell
+$env:CARGO_INCREMENTAL = "0"
+cargo build --locked --release -p fjord-gui --all-targets
+$test = Get-ChildItem target\release\deps\fjord_vpn-*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+& $test.FullName --ignored headless_lifecycle
+& $test.FullName --ignored real_cores_apply_proxy_selection_and_route_mode --nocapture
+```
+
+To generate headless RGBA UI preview dumps without running the live app:
+
+```powershell
+$env:FJORD_PREVIEW_DIR = "$env:TEMP\fjord-ui-previews"
+& $test.FullName --ignored headless_ui_previews
+```
+
+## 3. Portable folder layout
+
+External core binaries and the signed Wintun driver are **not** committed to this Git repository. Obtain official releases from their upstream projects (see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)) and assemble a portable directory with the following structure:
+
+```text
+FjordVPN\
+├── fjord-vpn.exe          # Built from target\release\fjord-vpn.exe
+├── wintun.dll             # Signed AMD64 Wintun 0.14.1
+└── cores\
+    ├── mihomo.exe         # Mihomo (Clash.Meta) v1.19.35 (Windows amd64)
+    ├── clash-rs.exe       # clash-rs v0.14.1 (Windows amd64)
+    └── wintun.dll         # Copy of signed AMD64 Wintun 0.14.1
+```
+
+You may also copy `Start_Fjord_VPN.cmd` and `Start_Fjord_VPN_Admin.cmd` into the portable directory. Do **not** include `%APPDATA%\FjordVPN` or `target\` in portable archives.
+
+## 4. Building the Windows Installer (`Fjord-Setup-x64.exe`)
+
+Place the 5 portable payload files listed above into `installer\payload\` (or another directory passed via `-PayloadDir`), then run:
+
+```powershell
+.\installer\build.ps1
+```
+
+Optional parameters:
+
+- `-PayloadDir <path>`: Directory containing `fjord-vpn.exe`, `wintun.dll`, `cores\mihomo.exe`, `cores\clash-rs.exe`, and `cores\wintun.dll` (default: `installer\payload`).
+- `-SvgPath <path>`: Path to `fjord.svg` for icon generation (default: `..\crates\fjord-gui\assets\fjord.svg`).
+- `-InputsCsv <path>`: Optional CSV manifest of expected SHA-256 hashes (default: `installer\INPUTS.csv`). If the file exists, all input hashes are strictly verified against it; if omitted or absent, `build.ps1` verifies the presence of all 5 payload files and computes their SHA-256 hashes directly.
+
+The build pipeline automatically:
+1. Verifies or computes input SHA-256 hashes.
+2. Stages payload files and extracts the delivery version from `fjord-vpn.exe`.
+3. Builds a deterministic solid LZX:21 cabinet (`payload.cab`) and SHA-256 manifest.
+4. Generates multi-resolution `.ico` resources from `fjord.svg`.
+5. Compiles standalone `uninstall.exe` and `installer\dist\Fjord-Setup-x64.exe`.
+6. Verifies embedded payload extraction (`--verify`) and runs isolated install/update/rollback/uninstall self-tests (`--selftest`) with zero host registry or shortcut changes.

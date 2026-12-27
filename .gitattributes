@@ -1,0 +1,9 @@
+*.rs text eol=lf
+*.toml text eol=lf
+*.slint text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.cs text eol=crlf

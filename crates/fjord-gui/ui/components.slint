@@ -1,0 +1,1095 @@
+import { Theme } from "theme.slint";
+import {
+    IconStar, IconPower, IconSignal, IconCheck,
+    IconBolt, IconPulse, IconTrash, IconTray, IconRefresh,
+    IconCpu, IconFolder, IconDownload, IconSearch
+} from "icons.slint";
+
+export struct ServerItem {
+    id: string,
+    city: string,
+    full-name: string,
+    country: string,
+    flag-code: string,
+    protocol: string,
+    favorite: bool,
+    active: bool,
+    selected: bool,
+    latency-ms: int,      // -1 = не проверялся, -2 = проверяется, -3 = сбой, -4 = повторить
+    endpoint: string,
+    local-ip: string,
+    peer-ip: string,
+    valid: bool,
+}
+
+export struct ServerGridRow {
+    col-count: int,
+    c0: ServerItem,
+    c1: ServerItem,
+    c2: ServerItem,
+    c3: ServerItem,
+    c4: ServerItem,
+    c5: ServerItem,
+}
+
+export struct ProtoChipItem {
+    idx: int,
+    label: string,
+}
+
+export struct ProfileItem {
+    id: string,
+    name: string,
+    description: string,
+    userinfo: string,
+    has-url: bool,
+    server-count: int,
+    active: bool,
+}
+
+export struct AppRuleItem {
+    name: string,
+    route-index: int, // 0 = Напрямую, 1 = Через VPN
+}
+
+export struct ProcessItem {
+    name: string,
+    pid: int,
+    added: bool,
+}
+
+export struct LiveConnectionItem {
+    process: string,
+    target: string,
+    chain: string,
+    rule: string,
+    bytes-text: string,
+}
+
+export struct SiteCheckItem {
+    warning: bool,
+    name: string,
+    status: string,
+    ok: bool,
+    failed: bool,
+}
+
+export component FlagIcon inherits Image {
+    in property <string> code: "fi";
+    width: 32px;
+    height: 22px;
+    image-fit: contain;
+    source:
+        code == "fi" ? @image-url("../assets/flags/fi.svg") :
+        code == "se" ? @image-url("../assets/flags/se.svg") :
+        code == "ee" ? @image-url("../assets/flags/ee.svg") :
+        code == "de" ? @image-url("../assets/flags/de.svg") :
+        code == "nl" ? @image-url("../assets/flags/nl.svg") :
+        code == "pl" ? @image-url("../assets/flags/pl.svg") :
+        code == "fr" ? @image-url("../assets/flags/fr.svg") :
+        code == "jp" ? @image-url("../assets/flags/jp.svg") :
+        code == "it" ? @image-url("../assets/flags/it.svg") :
+        code == "at" ? @image-url("../assets/flags/at.svg") :
+        code == "lv" ? @image-url("../assets/flags/lv.svg") :
+        code == "be" ? @image-url("../assets/flags/be.svg") :
+        code == "ru" ? @image-url("../assets/flags/ru.svg") :
+        code == "no" ? @image-url("../assets/flags/no.svg") :
+        code == "us" ? @image-url("../assets/flags/us.svg") :
+        code == "ca" ? @image-url("../assets/flags/ca.svg") :
+        code == "gb" ? @image-url("../assets/flags/gb.svg") :
+        code == "tr" ? @image-url("../assets/flags/tr.svg") :
+        code == "kz" ? @image-url("../assets/flags/kz.svg") :
+        code == "uz" ? @image-url("../assets/flags/uz.svg") :
+        code == "ua" ? @image-url("../assets/flags/ua.svg") :
+        code == "sg" ? @image-url("../assets/flags/sg.svg") :
+        code == "hk" ? @image-url("../assets/flags/hk.svg") :
+        code == "kr" ? @image-url("../assets/flags/kr.svg") :
+        code == "ae" ? @image-url("../assets/flags/ae.svg") :
+        code == "cz" ? @image-url("../assets/flags/cz.svg") :
+        code == "es" ? @image-url("../assets/flags/es.svg") :
+        code == "ch" ? @image-url("../assets/flags/ch.svg") :
+        @image-url("../assets/flags/local.svg");
+}
+
+// Единое поле ввода Fjord VPN:
+// - нейтральное выделение текста (без красного фона Slint по умолчанию);
+// - горячие клавиши Ctrl+C/V/X/A/Z/Y на RU и EN раскладках + Ctrl+Insert / Shift+Insert / Shift+Delete;
+// - вставка строго в позицию курсора / замена выделения;
+// - горизонтальный автоскролл курсора и контекстное меню ПКМ.
+export component FjordTextInput inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <string> placeholder: "";
+    in property <bool> read-only: false;
+    in property <bool> show-search-icon: false;
+    in property <bool> monospace: false;
+    in property <color> field-bg: Theme.bg;
+    in property <color> text-color: Theme.ink;
+    in property <length> font-size: Theme.fs-base;
+    out property <bool> has-focus: ti.has-focus;
+    callback edited(string);
+    callback accepted(string);
+
+    min-width: 0px;
+    height: Theme.ctrl-h;
+    border-radius: 11px;
+    background: root.field-bg;
+    border-width: ti.has-focus ? 1.5px : 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.line;
+    clip: true;
+    forward-focus: ti;
+
+    HorizontalLayout {
+        padding-left: root.show-search-icon ? 12px : 13px;
+        padding-right: 12px;
+        spacing: 9px;
+
+        if root.show-search-icon: VerticalLayout {
+            alignment: center;
+            IconSearch { color: ti.has-focus ? Theme.accent : Theme.mute; }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            clip: true;
+
+            if root.text == "" && ti.preedit-text == "" && root.placeholder != "": Text {
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                font-size: Theme.fs-sm;
+                font-family: root.monospace ? "Consolas" : "";
+                color: Theme.mute;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            ContextMenuArea {
+                width: 100%;
+                height: 100%;
+
+                Menu {
+                    if !root.read-only: MenuItem {
+                        title: Theme.en ? "Cut" : "Вырезать";
+                        enabled: ti.has-selection;
+                        activated => { ti.cut(); }
+                    }
+                    MenuItem {
+                        title: Theme.en ? "Copy" : "Копировать";
+                        enabled: ti.has-selection;
+                        activated => { ti.copy(); }
+                    }
+                    if !root.read-only: MenuItem {
+                        title: Theme.en ? "Paste" : "Вставить";
+                        activated => { ti.focus(); ti.paste(); }
+                    }
+                    MenuSeparator { }
+                    MenuItem {
+                        title: Theme.en ? "Select All" : "Выделить всё";
+                        enabled: root.text != "";
+                        activated => { ti.select-all(); }
+                    }
+                }
+
+                ti := TextInput {
+                    property <length> computed-x: 0px;
+
+                    x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
+                    width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                    height: 100%;
+                    color: root.text-color;
+                    font-size: root.font-size;
+                    font-family: root.monospace ? "Consolas" : "";
+                    read-only: root.read-only;
+                    single-line: true;
+                    vertical-alignment: center;
+                    selection-background-color: Theme.selection-bg;
+                    selection-foreground-color: Theme.selection-fg;
+
+                    cursor-position-changed(cursor-position) => {
+                        if cursor-position.x + self.computed-x < 2px {
+                            self.computed-x = -cursor-position.x + 2px;
+                        } else if cursor-position.x + self.computed-x > parent.width - 4px - self.text-cursor-width {
+                            self.computed-x = parent.width - cursor-position.x - 4px - self.text-cursor-width;
+                        }
+                    }
+
+                    edited => {
+                        root.edited(self.text);
+                    }
+
+                    accepted => {
+                        root.accepted(self.text);
+                    }
+
+                    key-pressed(event) => {
+                        if event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift {
+                            if event.text == "c" || event.text == "C" || event.text == "с" || event.text == "С" || event.text == Key.Insert {
+                                self.copy();
+                                return accept;
+                            }
+                            if event.text == "v" || event.text == "V" || event.text == "м" || event.text == "М" {
+                                if !root.read-only {
+                                    self.paste();
+                                }
+                                return accept;
+                            }
+                            if event.text == "x" || event.text == "X" || event.text == "ч" || event.text == "Ч" {
+                                if !root.read-only {
+                                    self.cut();
+                                }
+                                return accept;
+                            }
+                            if event.text == "a" || event.text == "A" || event.text == "ф" || event.text == "Ф" {
+                                self.select-all();
+                                return accept;
+                            }
+                            if event.text == "z" || event.text == "Z" || event.text == "я" || event.text == "Я" {
+                                if !root.read-only {
+                                    self.undo();
+                                }
+                                return accept;
+                            }
+                            if event.text == "y" || event.text == "Y" || event.text == "н" || event.text == "Н" {
+                                if !root.read-only {
+                                    self.redo();
+                                }
+                                return accept;
+                            }
+                        }
+                        if event.modifiers.control && event.modifiers.shift && !event.modifiers.alt {
+                            if event.text == "z" || event.text == "Z" || event.text == "я" || event.text == "Я" {
+                                if !root.read-only {
+                                    self.redo();
+                                }
+                                return accept;
+                            }
+                        }
+                        if event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt {
+                            if event.text == Key.Insert {
+                                if !root.read-only {
+                                    self.paste();
+                                }
+                                return accept;
+                            }
+                            if event.text == Key.Delete {
+                                if !root.read-only {
+                                    self.cut();
+                                }
+                                return accept;
+                            }
+                        }
+                        reject
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component OutlineButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> show-pulse: false;
+    in property <bool> show-tray: false;
+    in property <bool> show-refresh: false;
+    in property <bool> show-cpu: false;
+    in property <bool> show-folder: false;
+    in property <bool> compact: false;
+    in property <bool> icon-only: false;
+    private property <string> hint-text: icon-only ? label : "";
+    Tooltip { text: @markdown("\{root.hint-text}"); }
+    in property <bool> disabled: false;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    height: compact ? Theme.ctrl-h-sm : Theme.ctrl-h;
+    border-radius: compact ? 9px : 11px;
+    clip: true;
+    background: ta.has-hover && !disabled ? Theme.panel-hover : Theme.panel;
+    border-width: 1px;
+    border-color: ta.has-hover && !disabled ? Theme.mute : Theme.line;
+    opacity: disabled ? 0.55 : 1.0;
+
+    HorizontalLayout {
+        padding-left: icon-only ? 11px : (compact ? 10px : 13px);
+        padding-right: icon-only ? 11px : (compact ? 11px : 14px);
+        spacing: icon-only ? 0px : (compact ? 6px : 8px);
+        alignment: center;
+        if show-pulse: VerticalLayout { alignment: center; IconPulse { color: Theme.ink; width: 16px; height: 16px; } }
+        if show-tray: VerticalLayout { alignment: center; IconTray { color: Theme.ink; } }
+        if show-refresh: VerticalLayout { alignment: center; IconRefresh { color: Theme.ink; } }
+        if show-cpu: VerticalLayout { alignment: center; IconCpu { color: Theme.ink; } }
+        if show-folder: VerticalLayout { alignment: center; IconFolder { color: Theme.ink; } }
+        if !icon-only: Text {
+            text: label;
+            font-size: compact ? Theme.fs-xs : Theme.fs-sm;
+            font-weight: 700;
+            color: Theme.ink;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: disabled ? default : pointer;
+        clicked => { if !disabled { root.clicked(); } }
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> show-bolt: false;
+    in property <bool> destructive: false;
+    in property <bool> show-refresh: false;
+    in property <bool> show-download: false;
+    in property <bool> compact: false;
+    in property <bool> icon-only: false;
+    private property <string> hint-text: icon-only ? label : "";
+    Tooltip { text: @markdown("\{root.hint-text}"); }
+    in property <bool> disabled: false;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    height: compact ? Theme.ctrl-h-sm : Theme.ctrl-h;
+    border-radius: compact ? 9px : 11px;
+    clip: true;
+    background: destructive ? (ta.has-hover && !disabled ? #972437 : #b52e42) : (ta.has-hover && !disabled ? Theme.accent-hover : Theme.accent);
+    opacity: disabled ? 0.66 : 1.0;
+
+    HorizontalLayout {
+        padding-left: icon-only ? 12px : (compact ? 11px : 15px);
+        padding-right: icon-only ? 12px : (compact ? 12px : 16px);
+        spacing: icon-only ? 0px : (compact ? 6px : 8px);
+        alignment: center;
+        if show-bolt: VerticalLayout { alignment: center; IconBolt { color: Theme.on-accent; width: 16px; height: 16px; } }
+        if show-refresh: VerticalLayout { alignment: center; IconRefresh { color: Theme.on-accent; } }
+        if show-download: VerticalLayout { alignment: center; IconDownload { color: Theme.on-accent; } }
+        if !icon-only: Text {
+            text: label;
+            font-size: compact ? Theme.fs-xs : Theme.fs-sm;
+            font-weight: 700;
+            color: root.destructive ? #ffffff : Theme.on-accent;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: disabled ? default : pointer;
+        clicked => { if !disabled { root.clicked(); } }
+    }
+}
+
+export component SegmentTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <int> badge: -1;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    height: Theme.ctrl-h-sm;
+    border-radius: 9px;
+    background: active ? Theme.tint : (ta.has-hover ? Theme.panel-hover : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: Theme.accent;
+
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 7px;
+        alignment: center;
+
+        Text {
+            text: label;
+            font-size: Theme.fs-sm;
+            font-weight: 700;
+            color: active ? Theme.accent : Theme.ink-2;
+            vertical-alignment: center;
+        }
+
+        if badge >= 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                min-width: 24px;
+                height: 22px;
+                border-radius: 7px;
+                background: Theme.bg;
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 7px;
+                    Text {
+                        text: badge;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: active ? Theme.accent : Theme.mute;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Плавный ползунок («крутилка») масштаба интерфейса 85%..130% с кнопками - / +
+export component FjordScaleSlider inherits HorizontalLayout {
+    in-out property <int> value: 100;
+    in property <int> min-val: 85;
+    in property <int> max-val: 130;
+    in property <int> step: 5;
+    callback changed(int);
+    callback released(int);
+
+    spacing: 8px;
+    alignment: center;
+
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: minus-ta.has-hover ? Theme.panel-hover : Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        Text {
+            text: "−";
+            font-size: 16px;
+            font-weight: 700;
+            color: root.value > root.min-val ? Theme.ink : Theme.mute;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        minus-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if root.value > root.min-val {
+                    root.value = Math.max(root.min-val, root.value - root.step);
+                    root.changed(root.value);
+                    root.released(root.value);
+                }
+            }
+        }
+    }
+
+    track := Rectangle {
+        width: 118px;
+        height: 28px;
+        background: transparent;
+
+        property <float> ratio: Math.clamp((root.value - root.min-val) / (root.max-val - root.min-val), 0.0, 1.0);
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - 6px) / 2;
+            width: parent.width;
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.line;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: (parent.height - 6px) / 2;
+            width: parent.width * track.ratio;
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.accent;
+        }
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            x: Math.clamp(parent.width * track.ratio - 8px, 0px, parent.width - 16px);
+            y: (parent.height - 16px) / 2;
+            background: drag-ta.pressed || drag-ta.has-hover ? Theme.accent-hover : Theme.accent;
+            border-width: 2px;
+            border-color: Theme.bg;
+        }
+
+        drag-ta := TouchArea {
+            mouse-cursor: pointer;
+            function update-from-x(px: length) {
+                let usable = Math.max(1px, track.width - 16px);
+                let raw = Math.clamp((px - 8px) / usable, 0.0, 1.0);
+                let steps-total = (root.max-val - root.min-val) / root.step;
+                let snapped = root.min-val + Math.round(raw * steps-total) * root.step;
+                let clamped = Math.clamp(snapped, root.min-val, root.max-val);
+                if clamped != root.value {
+                    root.value = clamped;
+                    root.changed(clamped);
+                }
+            }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    self.update-from-x(self.mouse-x);
+                } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                    root.released(root.value);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    self.update-from-x(self.mouse-x);
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: plus-ta.has-hover ? Theme.panel-hover : Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        Text {
+            text: "+";
+            font-size: 16px;
+            font-weight: 700;
+            color: root.value < root.max-val ? Theme.ink : Theme.mute;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        plus-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if root.value < root.max-val {
+                    root.value = Math.min(root.max-val, root.value + root.step);
+                    root.changed(root.value);
+                    root.released(root.value);
+                }
+            }
+        }
+    }
+
+    Text {
+        text: root.value + "%";
+        width: 44px;
+        font-size: Theme.fs-xs;
+        font-family: "Consolas";
+        font-weight: 700;
+        color: Theme.accent;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+export component HeroBanner inherits Rectangle {
+    in property <bool> connected;
+    in property <bool> capturing;
+    in property <bool> condensed;
+    in property <bool> connecting;
+    in property <string> status-text;
+    in property <string> city;
+    in property <string> flag-code;
+    in property <string> subtitle;
+    in property <string> error-text;
+    in property <int> route-mode: 0; // 0=Rule, 1=Global, 2=Direct
+    in property <bool> compact: false;
+    in property <bool> show-mascot: true;
+    callback toggle-power();
+    callback set-route-mode(int);
+
+    // Keep the entire button row visible even with wrapped messages.
+    min-height: max(banner-content.preferred-height,
+                    1px * Math.round((condensed ? 112.0 : (compact ? 150.0 : 166.0)) * Theme.ui-scale-pct / 100));
+    border-radius: 20px;
+    clip: true;
+    border-width: 1px;
+    border-color: Theme.dark ? #2b4c5a : Theme.line;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+        source: Theme.dark ? @image-url("../assets/hero-dark.svg") : @image-url("../assets/hero-light.svg");
+    }
+
+    if show-mascot: Image {
+        source: @image-url("../assets/fjord.svg");
+        width: condensed ? min(108px, 94px * Theme.ui-scale-pct / 100) : (compact ? 108px : 134px);
+        height: self.width;
+        x: parent.width - self.width - 34px;
+        y: (parent.height - self.height) / 2;
+        image-fit: contain;
+    }
+
+    banner-content := VerticalLayout {
+        padding-top: condensed ? 10px : (compact ? 16px : Theme.card-pad);
+        padding-bottom: condensed ? 10px : (compact ? 18px : (Theme.card-pad + 4px));
+        padding-left: compact ? 18px : 24px;
+        padding-right: show-mascot ? (compact ? 155px : 185px) : (compact ? 18px : 24px);
+        spacing: condensed ? 4px : 8px;
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: 9px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: capturing ? Theme.hero-status-on : (error-text != "" ? Theme.danger : Theme.hero-status-off);
+                }
+            }
+            Text {
+                text: status-text;
+                font-size: Theme.fs-sm;
+                font-weight: 700;
+                color: capturing ? Theme.hero-status-on : (error-text != "" ? Theme.danger : Theme.hero-status-off);
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 11px;
+            alignment: start;
+            VerticalLayout { alignment: center; FlagIcon { code: root.flag-code; } }
+            Text {
+                text: root.city;
+                font-size: compact ? 20px : (1px * Math.round(24.0 * Theme.ui-scale-pct / 100));
+                font-weight: 700;
+                color: Theme.hero-ink;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
+            }
+        }
+
+        if !root.condensed || root.error-text != "": Text {
+            text: root.error-text != "" ? root.error-text : root.subtitle;
+            font-size: Theme.fs-sm;
+            font-weight: 600;
+            color: error-text != "" ? Theme.danger : Theme.hero-sub;
+            min-width: 0px;
+            wrap: word-wrap;
+        }
+
+        if !root.condensed: Rectangle { height: 4px; }
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            Rectangle {
+                height: Theme.ctrl-h;
+                border-radius: 11px;
+                background: pwr-ta.has-hover ? Theme.hero-btn-hover : Theme.hero-btn-bg;
+                border-width: 1px;
+                border-color: Theme.hero-btn-border;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    alignment: center;
+                    VerticalLayout { alignment: center; IconPower { color: Theme.hero-ink; } }
+                    Text {
+                        text: connecting ? (Theme.en ? "Connecting…" : "Подключение…") :
+                              (connected ? (Theme.en ? "Disconnect" : "Отключить") :
+                                           (Theme.en ? "Connect" : "Подключить"));
+                        font-size: Theme.fs-sm;
+                        font-weight: 700;
+                        color: Theme.hero-ink;
+                        vertical-alignment: center;
+                    }
+                }
+
+                pwr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-power(); }
+                }
+            }
+
+            // Переключатель режима: Правила | Глобальный | Прямой
+            Rectangle {
+                height: Theme.ctrl-h;
+                border-radius: 11px;
+                background: Theme.dark ? #0c1b2488 : #ffffff98;
+                border-width: 1px;
+                border-color: Theme.dark ? #ffffff2a : #102a3622;
+
+                HorizontalLayout {
+                    padding: 4px;
+                    spacing: 3px;
+                    for m in [
+                        { idx: 0, ru: "Правила", en: "Rule" },
+                        { idx: 1, ru: "Глобальный", en: "Global" },
+                        { idx: 2, ru: "Прямой", en: "Direct" },
+                    ]: Rectangle {
+                        border-radius: 8px;
+                        background: root.route-mode == m.idx ? Theme.accent : (m-ta.has-hover ? Theme.hero-btn-bg : transparent);
+                        HorizontalLayout {
+                            padding-left: compact ? 8px : 11px;
+                            padding-right: compact ? 8px : 11px;
+                            Text {
+                                text: Theme.en ? m.en : m.ru;
+                                font-size: Theme.fs-xs;
+                                font-weight: 700;
+                                color: root.route-mode == m.idx ? Theme.on-accent : Theme.hero-ink;
+                                vertical-alignment: center;
+                            }
+                        }
+                        m-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-route-mode(m.idx); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ServerCard inherits Rectangle {
+    in property <ServerItem> item;
+    Tooltip { text: @markdown("\{root.item.full-name}"); }
+    callback select(string);
+    callback toggle-fav(string);
+    callback ping-one(string);
+
+    min-width: 0px;
+    preferred-width: 100px;
+    min-height: 1px * Math.round(124.0 * Theme.ui-scale-pct / 100);
+    clip: true;
+    border-radius: 16px;
+    background: item.selected ? Theme.tint : (card-ta.has-hover ? Theme.panel-hover : Theme.panel);
+    border-width: 1px;
+    border-color: item.selected ? Theme.accent : (card-ta.has-hover ? Theme.mute : Theme.line);
+
+    card-ta := TouchArea {
+        mouse-cursor: pointer;
+        private property <string> pressed-id;
+        pointer-event(e) => { if e.kind == PointerEventKind.down { self.pressed-id = item.id; } }
+        clicked => { root.select(self.pressed-id != "" ? self.pressed-id : item.id); }
+    }
+
+    VerticalLayout {
+        padding: 13px;
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: stretch;
+
+            VerticalLayout { alignment: center; FlagIcon { code: item.flag-code; } }
+
+            VerticalLayout {
+                min-width: 0px;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text {
+                    min-width: 0px;
+                    text: item.city;
+                    font-size: Theme.fs-card;
+                    font-weight: 700;
+                    color: item.selected ? Theme.accent : Theme.ink;
+                    wrap: word-wrap;
+                    max-lines: 2;
+                    overflow: elide;
+                }
+                Text {
+                    min-width: 0px;
+                    text: item.country;
+                    font-size: Theme.fs-sm;
+                    color: Theme.mute;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 9px;
+                background: fav-ta.has-hover ? Theme.line : transparent;
+                IconStar {
+                    x: 5px; y: 5px;
+                    color: item.favorite ? Theme.gold : Theme.mute;
+                    filled: item.favorite;
+                }
+                fav-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-fav(item.id); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                min-width: 0px;
+                if item.active: VerticalLayout { alignment: center; IconCheck { color: Theme.accent; } }
+                Rectangle {
+                    height: 24px;
+                    border-radius: 6px;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: item.selected ? Theme.accent : Theme.line;
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px;
+                        Text {
+                            text: item.active ? (Theme.en ? "Active" : "Активен") : item.protocol;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: item.active ? Theme.accent : Theme.ink-2;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 26px;
+                border-radius: 8px;
+                background: ping-ta.has-hover ? Theme.line : transparent;
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 7px;
+                    spacing: 5px;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        IconSignal {
+                            color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                                   (item.latency-ms > 100 ? Theme.bad :
+                                   (item.latency-ms >= 0 ? Theme.good : Theme.mute));
+                        }
+                    }
+                    Text {
+                        text: item.latency-ms == -2 ? "…" :
+                              item.latency-ms == -4 ? (Theme.en ? "retry" : "повторить") :
+                              item.latency-ms == -3 ? (Theme.en ? "failed" : "сбой") :
+                              item.latency-ms < 0 ? (Theme.en ? "ping" : "пинг") :
+                              item.latency-ms + (Theme.en ? " ms" : " мс");
+                        font-size: Theme.fs-sm;
+                        font-weight: 700;
+                        color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                               (item.latency-ms > 100 ? Theme.bad :
+                               (item.latency-ms >= 0 ? Theme.good : Theme.mute));
+                        vertical-alignment: center;
+                    }
+                }
+                ping-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.ping-one(item.id); }
+                }
+            }
+        }
+    }
+}
+
+export component ServerListRow inherits Rectangle {
+    in property <ServerItem> item;
+    Tooltip { text: @markdown("\{root.item.full-name}"); }
+    in property <bool> compact: false;
+    callback select(string);
+    callback toggle-fav(string);
+    callback ping-one(string);
+
+    height: 1px * Math.round(52.0 * Theme.ui-scale-pct / 100);
+    clip: true;
+    border-radius: 12px;
+    background: item.selected ? Theme.tint : (row-ta.has-hover ? Theme.panel-hover : Theme.panel);
+    border-width: 1px;
+    border-color: item.selected ? Theme.accent : (row-ta.has-hover ? Theme.mute : Theme.line);
+
+    row-ta := TouchArea {
+        mouse-cursor: pointer;
+        private property <string> pressed-id;
+        pointer-event(e) => { if e.kind == PointerEventKind.down { self.pressed-id = item.id; } }
+        clicked => { root.select(self.pressed-id != "" ? self.pressed-id : item.id); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: stretch;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 30px; height: 30px; border-radius: 8px;
+                background: fav-ta.has-hover ? Theme.line : transparent;
+                IconStar { x: 5px; y: 5px; color: item.favorite ? Theme.gold : Theme.mute; filled: item.favorite; }
+                fav-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-fav(item.id); } }
+            }
+        }
+
+        VerticalLayout { alignment: center; FlagIcon { code: item.flag-code; } }
+
+        Text {
+            text: item.city;
+            font-size: Theme.fs-base;
+            font-weight: 700;
+            color: item.selected ? Theme.accent : Theme.ink;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            preferred-width: 100px;
+            min-width: 0px;
+            overflow: elide;
+        }
+
+        if !root.compact: Text {
+            text: item.country;
+            font-size: Theme.fs-sm;
+            color: Theme.mute;
+            vertical-alignment: center;
+            width: 1px * Math.round(156.0 * Theme.ui-scale-pct / 100);
+            overflow: elide;
+        }
+
+        Text {
+            text: item.active ? (Theme.en ? "Active" : "Активен") : item.protocol;
+            font-size: Theme.fs-xs;
+            font-weight: 700;
+            color: item.active ? Theme.accent : Theme.ink-2;
+            vertical-alignment: center;
+            width: 1px * Math.round((root.compact ? 78.0 : 104.0) * Theme.ui-scale-pct / 100);
+            overflow: elide;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 1px * Math.round(96.0 * Theme.ui-scale-pct / 100);
+                height: 30px; border-radius: 8px;
+                background: ping-ta.has-hover ? Theme.line : transparent;
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px; spacing: 5px; alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        IconSignal {
+                            color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                                   (item.latency-ms > 100 ? Theme.bad :
+                                   (item.latency-ms >= 0 ? Theme.good : Theme.mute));
+                        }
+                    }
+                    Text {
+                        text: item.latency-ms == -2 ? "…" :
+                              item.latency-ms == -4 ? (Theme.en ? "retry" : "повторить") :
+                              item.latency-ms == -3 ? (Theme.en ? "failed" : "сбой") :
+                              item.latency-ms < 0 ? (Theme.en ? "ping" : "пинг") :
+                              item.latency-ms + (Theme.en ? " ms" : " мс");
+                        font-size: Theme.fs-sm;
+                        font-weight: 700;
+                        color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                               (item.latency-ms > 100 ? Theme.bad :
+                               (item.latency-ms >= 0 ? Theme.good : Theme.mute));
+                        vertical-alignment: center;
+                    }
+                }
+                ping-ta := TouchArea { mouse-cursor: pointer; clicked => { root.ping-one(item.id); } }
+            }
+        }
+    }
+}
+
+export component FjordSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 48px;
+    height: 26px;
+    border-radius: 13px;
+    background: checked ? Theme.accent : Theme.line;
+
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        x: checked ? 25px : 3px;
+        y: 3px;
+        background: checked ? Theme.on-accent : Theme.ink;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component RoutePill inherits Rectangle {
+    in property <int> selected-index: 0;
+    callback changed(int);
+
+    horizontal-stretch: 0;
+    height: Theme.ctrl-h-sm;
+    border-radius: 10px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+
+        Rectangle {
+            border-radius: 7px;
+            background: selected-index == 0 ? Theme.tint : (ta0.has-hover ? Theme.line : transparent);
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px;
+                Text {
+                    text: Theme.en ? "Direct" : "Напрямую";
+                    font-size: Theme.fs-xs;
+                    font-weight: 700;
+                    color: selected-index == 0 ? Theme.accent : Theme.mute;
+                    vertical-alignment: center;
+                }
+            }
+            ta0 := TouchArea { mouse-cursor: pointer; clicked => { root.changed(0); } }
+        }
+
+        Rectangle {
+            border-radius: 7px;
+            background: selected-index == 1 ? Theme.tint : (ta1.has-hover ? Theme.line : transparent);
+            HorizontalLayout {
+                padding-left: 10px; padding-right: 10px;
+                Text {
+                    text: Theme.en ? "Via VPN" : "Через VPN";
+                    font-size: Theme.fs-xs;
+                    font-weight: 700;
+                    color: selected-index == 1 ? Theme.accent : Theme.mute;
+                    vertical-alignment: center;
+                }
+            }
+            ta1 := TouchArea { mouse-cursor: pointer; clicked => { root.changed(1); } }
+        }
+    }
+}
+
+export component DeleteIconButton inherits Rectangle {
+    in property <bool> disabled: false;
+    callback clicked();
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: disabled ? Theme.bg : (ta.has-hover ? Theme.line : transparent);
+    IconTrash {
+        x: 9px; y: 9px;
+        color: disabled ? Theme.line : (ta.has-hover ? Theme.danger : Theme.mute);
+    }
+    ta := TouchArea {
+        mouse-cursor: root.disabled ? default : pointer;
+        clicked => { if !root.disabled { root.clicked(); } }
+    }
+}

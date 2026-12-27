@@ -1,0 +1,22 @@
+[package]
+name = "rust-vpn"
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/NoLimits97/fjord-vpn"
+
+[features]
+# wg: адаптер WireGuard через boringtun (этап 6)
+wg = ["dep:boringtun", "dep:rand_core"]
+# vpn: команды v2 и контракт конфигурации; зависит от wg.
+vpn = ["wg", "dep:hex", "dep:zeroize", "dep:tokio", "dep:tun-rs", "dep:libc", "dep:getifaddrs"]
+
+[dependencies]
+getifaddrs = { version = "0.6", optional = true }
+libc = { version = "0.2", optional = true }
+hex = { version = "0.4", optional = true }
+zeroize = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt", "net", "signal", "time", "sync", "macros"], optional = true }
+tun-rs = { version = "2.8", features = ["async_tokio"], optional = true }
+boringtun = { version = "0.7.1", default-features = false, optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }

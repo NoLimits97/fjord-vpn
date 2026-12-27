@@ -1,0 +1,29 @@
+# Build outputs & local binaries (keep on disk, never commit)
+/target/
+/cores/
+/*.exe
+/*.dll
+/*.pdb
+/*.sha256
+/fjord-update-*
+/installer/build/
+/installer/dist/
+/installer/payload/
+
+# Local agent state & internal audit notes
+/.lmclaude/
+/CARBON-AUDIT-*.md
+/CUSTOM-CORE-ANALYSIS.md
+/QA-*.md
+/STABILITY-REPORT.md
+/TODO-*.md
+/PRE_PUSH_REPORT.md
+
+# Secrets, keys, local configs & logs
+*.key
+*.local.json
+*.log
+*.bak
+*.damaged-*
+.env
+.env.*
