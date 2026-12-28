@@ -858,7 +858,7 @@ export component ServerCard inherits Rectangle {
                 }
                 fav-ta := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.toggle-fav(item.id); }
+                    private property <string> pressed-id; pointer-event(e) => { if e.kind == PointerEventKind.down { self.pressed-id = item.id; } } clicked => { if self.pressed-id == item.id { root.toggle-fav(item.id); } }
                 }
             }
         }
@@ -927,7 +927,7 @@ export component ServerCard inherits Rectangle {
                 }
                 ping-ta := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.ping-one(item.id); }
+                    private property <string> pressed-id; pointer-event(e) => { if e.kind == PointerEventKind.down { self.pressed-id = item.id; } } clicked => { if self.pressed-id == item.id { root.ping-one(item.id); } }
                 }
             }
         }
@@ -968,7 +968,7 @@ export component ServerListRow inherits Rectangle {
                 width: 30px; height: 30px; border-radius: 8px;
                 background: fav-ta.has-hover ? Theme.line : transparent;
                 IconStar { x: 5px; y: 5px; color: item.favorite ? Theme.gold : Theme.mute; filled: item.favorite; }
-                fav-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-fav(item.id); } }
+                fav-ta := TouchArea { mouse-cursor: pointer; private property <string> pressed-id; pointer-event(e) => { if e.kind == PointerEventKind.down { self.pressed-id = item.id; } } clicked => { if self.pressed-id == item.id { root.toggle-fav(item.id); } } }
             }
         }
 
@@ -1038,7 +1038,7 @@ export component ServerListRow inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
-                ping-ta := TouchArea { mouse-cursor: pointer; clicked => { root.ping-one(item.id); } }
+                ping-ta := TouchArea { mouse-cursor: pointer; private property <string> pressed-id; pointer-event(e) => { if e.kind == PointerEventKind.down { self.pressed-id = item.id; } } clicked => { if self.pressed-id == item.id { root.ping-one(item.id); } } }
             }
         }
     }

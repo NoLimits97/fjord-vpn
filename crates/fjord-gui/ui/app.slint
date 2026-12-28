@@ -125,6 +125,76 @@ component NavItem inherits Rectangle {
     }
 }
 
+component AccessSettings inherits VerticalLayout {
+    in property <bool> admin;
+    private property <bool> confirming: false;
+    callback restart();
+    callback shortcut();
+    spacing: 9px;
+    Rectangle {
+        background: Theme.bg; border-radius: 12px;
+        border-width: 1px; border-color: Theme.line;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 4px; horizontal-stretch: 1;
+                    Text { text: Theme.en ? "Administrator rights" : "Права администратора"; font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink; wrap: word-wrap; }
+                    Text { text: root.admin ? (Theme.en ? "Administrator" : "Администратор") : (Theme.en ? "Standard user" : "Обычный режим"); font-size: Theme.fs-xs; color: root.admin ? Theme.good : Theme.mute; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    FjordSwitch {
+                        checked: root.admin;
+                        toggled(_) => { self.checked = root.admin; root.confirming = !root.confirming; }
+                    }
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: Theme.en ? "Desktop shortcut" : "Ярлык на рабочем столе";
+                    font-size: Theme.fs-sm;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PrimaryButton {
+                        compact: true;
+                        label: Theme.en ? "+ Create shortcut" : "+ Создать ярлык";
+                        clicked => { root.shortcut(); }
+                    }
+                }
+            }
+        }
+    }
+    if root.confirming: VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: root.admin ?
+                (Theme.en ? "Restart as a standard user? The connection will close. TUN requires administrator rights." : "Перезапустить в обычном режиме? Соединение прервётся. Без прав администратора TUN недоступен.") :
+                (Theme.en ? "Restart as administrator? The connection will close after Windows approval." : "Перезапустить от администратора? После подтверждения в Windows соединение прервётся.");
+            color: Theme.ink; font-size: Theme.fs-sm; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            OutlineButton { compact: true; label: Theme.en ? "Cancel" : "Отмена"; clicked => { root.confirming = false; } }
+            PrimaryButton { compact: true; label: Theme.en ? "Restart" : "Перезапустить"; clicked => { root.confirming = false; root.restart(); } }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Fjord VPN";
     icon: @image-url("../assets/fjord.svg");
@@ -172,8 +242,8 @@ export component AppWindow inherits Window {
     in property <bool> capturing: false;
     in property <bool> connecting: false;
     in property <string> status-text: "Отключено";
-    in property <string> hero-city: "Хельсинки";
-    in property <string> hero-flag: "fi";
+    in property <string> hero-city: "";
+    in property <string> hero-flag: "local";
     in property <string> hero-subtitle: "";
     in property <string> hero-error: "";
     in property <string> hero-server-id: "";
@@ -181,7 +251,7 @@ export component AppWindow inherits Window {
     in-out property <int> route-mode: 0; // 0=Rule, 1=Global, 2=Direct
 
     // Подписка (для карточки на Главной)
-    in property <string> active-profile-name: "Личный";
+    in property <string> active-profile-name: "";
     in property <string> active-profile-userinfo: "";
     in property <string> active-profile-updated: "";
 
@@ -212,6 +282,9 @@ export component AppWindow inherits Window {
     in property <[ProcessItem]> running-processes;
     in property <[LiveConnectionItem]> live-connections;
     in property <[SiteCheckItem]> site-checks;
+    in property <int> builtin-sites: 10;
+    in property <bool> sites-busy;
+    in-out property <string> site-url;
     in property <[string]> log-entries;
 
     // Приложения: пикер процессов и пути
@@ -233,7 +306,7 @@ export component AppWindow inherits Window {
     in-out property <string> import-url: "";
     in property <bool> import-busy: false;
 
-    in property <string> app-version: "v0.6.0";
+    in property <string> app-version: "v0.6.1-rc.1";
     in-out property <string> github-repo: "NoLimits97/fjord-vpn";
     in-out property <bool> auto-check-updates: true;
     in-out property <bool> include-beta-updates: false;
@@ -292,6 +365,9 @@ export component AppWindow inherits Window {
     callback remove-app-rule(int);
     callback check-site(int);
     callback check-all-sites();
+    callback add-site(string);
+    callback remove-site(int);
+    callback create-admin-shortcut();
     callback clear-logs();
     callback set-pref-favs-first(bool);
     callback set-pref-auto-sort(bool);
@@ -1551,6 +1627,51 @@ export component AppWindow inherits Window {
                     // ==================== СТРАНИЦА 5: ТЕСТ ====================
                     if root.current-page == 5: VerticalLayout {
                         spacing: 14px;
+                            Rectangle {
+                                border-radius: 14px; background: Theme.panel;
+                                border-width: 1px; border-color: Theme.line;
+                                VerticalLayout {
+                                    padding: 14px; spacing: 9px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FjordTextInput {
+                                            horizontal-stretch: 1;
+                                            text <=> root.site-url;
+                                            placeholder: "https://example.com";
+                                            accepted(value) => { if value != "" { root.add-site(value); } }
+                                        }
+                                        PrimaryButton {
+                                            compact: true; label: Theme.en ? "+ Add site" : "+ Добавить сайт";
+                                            disabled: root.site-url == "";
+                                            clicked => { root.add-site(root.site-url); }
+                                        }
+                                    }
+                                    Text {
+                                        text: Theme.en ? "Enter a domain or HTTPS URL. Saved on this device. Do not paste private links." : "Домен или HTTPS-ссылка сохраняется на этом устройстве. Не вставляйте приватные ссылки.";
+                                        font-size: Theme.fs-xs; color: Theme.mute; wrap: word-wrap;
+                                    }
+                                    for n in max(0, root.site-checks.length - root.builtin-sites): HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            property <int> idx: root.builtin-sites + n;
+                                            background: custom-ta.has-hover ? Theme.panel-hover : Theme.bg;
+                                            border-radius: 10px; horizontal-stretch: 1; min-width: 0px;
+                                            VerticalLayout {
+                                                padding: 10px; spacing: 4px;
+                                                Text { text: root.site-checks[idx].name; color: Theme.ink; font-weight: 700; font-size: Theme.fs-sm; min-width: 0px; overflow: elide; }
+                                                HorizontalLayout {
+                                                    spacing: 6px; alignment: start;
+                                                    if root.site-checks[idx].checking: IconOrbitDots { active: true; color: Theme.accent; }
+                                                    Text { text: root.site-checks[idx].status; font-size: Theme.fs-sm; wrap: word-wrap;
+                                                        color: root.site-checks[idx].ok ? Theme.good : (root.site-checks[idx].warning ? Theme.gold : (root.site-checks[idx].failed ? Theme.danger : Theme.accent)); }
+                                                }
+                                            }
+                                            custom-ta := TouchArea { mouse-cursor: pointer; clicked => { root.check-site(idx); } }
+                                        }
+                                        VerticalLayout { alignment: center; DeleteIconButton { disabled: root.sites-busy; clicked => { root.remove-site(root.builtin-sites + n); } } }
+                                    }
+                                }
+                            }
                         if root.connected && root.route-mode != 1: Text {
                             text: root.route-mode == 2 ?
                                 (Theme.en ? "Direct mode. Checks bypass the VPN." : "Прямой режим. Проверки идут без VPN.") :
@@ -1788,11 +1909,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
 
-                                        if !root.is-admin: HorizontalLayout {
-                                            alignment: space-between; spacing: 10px;
-                                            Text { text: Theme.en ? "Restart with UAC to enable TUN driver" : "Перезапустите Fjord от имени администратора для TUN"; font-size: Theme.fs-xs; color: Theme.mute; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-                                            OutlineButton { label: Theme.en ? "Run as Admin (UAC)" : "Запустить от админа (UAC)"; compact: true; clicked => { root.relaunch-as-admin(); } }
-                                        }
+                                        AccessSettings { admin: root.is-admin; restart => { root.relaunch-as-admin(); } shortcut => { root.create-admin-shortcut(); } }
                                     }
                                 }
 
@@ -1998,7 +2115,7 @@ export component AppWindow inherits Window {
                                             min-height: Theme.row-h; border-radius: 11px; background: Theme.bg; border-width: 1px; border-color: Theme.line;
                                             HorizontalLayout {
                                                 padding-left: 14px; padding-right: 14px; alignment: space-between; spacing: 8px;
-                                                Text { text: Theme.en ? "Auto-sort by latency after ping" : "После проверки сортировать по задержке"; font-size: Theme.fs-sm; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                                                Text { text: Theme.en ? "Sort as ping results arrive" : "Сортировать по мере замеров"; font-size: Theme.fs-sm; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
                                                 VerticalLayout { alignment: center; FjordSwitch { checked <=> root.pref-auto-sort; toggled(v) => { root.set-pref-auto-sort(v); } } }
                                             }
                                         }
@@ -2149,11 +2266,7 @@ export component AppWindow inherits Window {
                                             VerticalLayout { alignment: center; FjordSwitch { checked <=> root.enable-tun; toggled(v) => { root.set-enable-tun(v); } } }
                                         }
                                     }
-                                    if !root.is-admin: HorizontalLayout {
-                                        alignment: space-between; spacing: 8px;
-                                        Text { text: Theme.en ? "Admin (UAC) needed for TUN" : "Для TUN нужны права админа"; font-size: Theme.fs-xs; color: Theme.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                        OutlineButton { label: Theme.en ? "Run as Admin" : "От админа"; compact: true; clicked => { root.relaunch-as-admin(); } }
-                                    }
+                                    AccessSettings { admin: root.is-admin; restart => { root.relaunch-as-admin(); } shortcut => { root.create-admin-shortcut(); } }
                                 }
                             }
 

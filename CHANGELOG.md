@@ -2,7 +2,14 @@
 
 All notable changes to Fjord VPN are documented in this file.
 
-## [0.6.0] - Unreleased
+## [0.6.1-rc.1] - Unreleased
+
+- Added a Settings card for switching between standard and administrator mode with restart confirmation and creating a desktop shortcut that requests administrator rights.
+- Added saved custom HTTPS targets to individual and batch site checks.
+- Removed the legacy Work demo profile and city placeholders while preserving imported subscriptions.
+- Refresh latency sorting as ping results arrive, at one-second intervals and when the batch finishes.
+
+## [0.6.0] - 2026-12-28
 
 - Bound the Clash-rs mixed proxy explicitly to 127.0.0.1 so it passes the client's local listener check.
 - Added per-server latency animations, progress indicators for site checks and a favorite toggle next to the active server name.

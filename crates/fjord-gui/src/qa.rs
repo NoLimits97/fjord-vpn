@@ -235,6 +235,15 @@ fn headless_ui_previews() {
                 }
                 controller.state.servers.push(server);
             }
+            if variant == "custom-sites" {
+                controller.is_admin = true;
+                controller.sites =
+                    crate::site_list(&["example.org/test".into(), "example.net".into()]);
+                controller
+                    .site_statuses
+                    .resize_with(controller.sites.len(), Default::default);
+                controller.clear_sites();
+            }
             if variant == "empty" {
                 controller.state = crate::store::AppState::default();
                 controller.state.settings.ui_scale_pct = Some(scale);

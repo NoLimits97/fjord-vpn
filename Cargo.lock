@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "fjord-gui"
-version = "0.6.0"
+version = "0.6.1-rc.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1296,6 +1296,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tray-icon",
+ "url",
  "webbrowser",
  "webpki-roots",
  "windows-sys 0.52.0",

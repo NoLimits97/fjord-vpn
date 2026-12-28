@@ -269,6 +269,86 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     Err("Перезапуск с UAC доступен только на Windows".into())
 }
 
+#[cfg(windows)]
+fn desktop_action(action: &str, request: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let ps = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let result = std::process::Command::new(ps)
+        .creation_flags(0x08000000)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("desktop.ps1"),
+        ])
+        .env("FJORD_DESKTOP_ACTION", action)
+        .env("FJORD_DESKTOP_REQUEST", request)
+        .env(
+            "FJORD_DESKTOP_EXE",
+            std::env::current_exe().map_err(|e| e.to_string())?,
+        )
+        .output()
+        .map_err(|e| e.to_string())?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err("Не удалось выполнить действие через Проводник Windows.".into())
+    }
+}
+
+pub fn relaunch_standard() -> Result<(), String> {
+    #[cfg(windows)]
+    return desktop_action("standard", &crate::service::generate_session_secret());
+    #[cfg(not(windows))]
+    Err("Windows only".into())
+}
+
+pub fn admin_shortcut() -> Result<(), String> {
+    #[cfg(windows)]
+    return desktop_action("shortcut", "");
+    #[cfg(not(windows))]
+    Err("Windows only".into())
+}
+
+// A standard process may not have permission to wait on an elevated PID.
+// Signal readiness, then wait for the instance lock to be released instead.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn acquire_or_resume(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::CreateEventW};
+    let Some(request) = std::env::args_os().nth(1).and_then(|a| {
+        a.to_str()?
+            .strip_prefix("--fjord-standard=")
+            .map(str::to_owned)
+    }) else {
+        return acquire_instance(dir);
+    };
+    if is_elevated() || request.len() != 32 || !request.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Standard user restart failed".into());
+    }
+    let name: Vec<u16> = format!("Local\\FjordStandard-{request}\0")
+        .encode_utf16()
+        .collect();
+    // SAFETY: name is NUL terminated. This process owns and closes the event once.
+    let ready = unsafe { CreateEventW(std::ptr::null(), 1, 1, name.as_ptr()) };
+    if ready == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let result = loop {
+        let lock = acquire_instance(dir);
+        if lock.is_ok() || std::time::Instant::now() >= deadline {
+            break lock;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    unsafe {
+        CloseHandle(ready);
+    }
+    result
+}
+
 /// Let the previous process restore proxy settings and release its ports before auto-connect.
 #[cfg(windows)]
 #[allow(unsafe_code)]

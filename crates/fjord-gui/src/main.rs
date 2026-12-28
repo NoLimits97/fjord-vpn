@@ -72,6 +72,81 @@ fn site_flags(proxy: &SiteResult, tun: Option<&SiteResult>) -> (bool, bool) {
     )
 }
 
+struct Site {
+    name: String,
+    host: String,
+    path: String,
+}
+
+impl Site {
+    fn parse(input: &str) -> Option<Self> {
+        let input = input.trim();
+        if input.is_empty()
+            || input.len() > 2048
+            || input.contains(['\\', '\r', '\n', '\t'])
+            || input.starts_with('/')
+        {
+            return None;
+        }
+        let mut u = if input.contains("://") {
+            url::Url::parse(input).ok()?
+        } else {
+            url::Url::parse(&format!("https://{input}")).ok()?
+        };
+        if u.scheme() != "https"
+            || u.port().is_some()
+            || !u.username().is_empty()
+            || u.password().is_some()
+        {
+            return None;
+        }
+        u.set_fragment(None);
+        let host = u.host_str()?.to_owned();
+        if !host.contains('.')
+            || host.len() > 253
+            || host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return None;
+        }
+        let path = u[url::Position::BeforePath..].to_string();
+        let name = format!("{}{}", host, u.path().trim_end_matches('/'));
+        Some(Self { name, host, path })
+    }
+
+    fn url(&self) -> String {
+        format!("https://{}{}", self.host, self.path)
+    }
+}
+
+fn site_list(custom: &[String]) -> Vec<Site> {
+    let mut list: Vec<_> = SITES
+        .iter()
+        .map(|&(name, host, path)| Site {
+            name: name.into(),
+            host: host.into(),
+            path: path.into(),
+        })
+        .collect();
+    for site in custom.iter().filter_map(|s| Site::parse(s)) {
+        if !list
+            .iter()
+            .any(|s| s.host == site.host && s.path == site.path)
+        {
+            list.push(site);
+        }
+    }
+    list
+}
+
+#[derive(Default)]
 struct SiteStatus {
     warning: bool,
     checking: bool,
@@ -347,7 +422,9 @@ type Backend = tokio::sync::mpsc::UnboundedSender<ServiceCmd>;
 
 struct Controller {
     models: ServerModels,
-    // Keep sort keys unchanged while displaying incoming measurements.
+    // Update numbers immediately and batch the more expensive model reordering.
+    order_dirty: bool,
+    last_order: std::time::Instant,
     measurements: HashMap<String, Result<u32, clash_api::DelayError>>,
     ping_generation: u64,
     pinging: bool,
@@ -375,6 +452,7 @@ struct Controller {
     toast: String,
     import_busy: bool,
     site_statuses: Vec<SiteStatus>,
+    sites: Vec<Site>,
     site_generation: u64,
     all_processes: Vec<RunningProcess>,
     proc_filter: String,
@@ -404,7 +482,8 @@ impl Controller {
             updater::CURRENT_VERSION,
             discovery.status_summary()
         ));
-        let site_statuses = SITES
+        let sites = site_list(&state.custom_sites);
+        let site_statuses = sites
             .iter()
             .map(|_| SiteStatus {
                 status: if state.settings.language_en {
@@ -436,6 +515,8 @@ impl Controller {
             measurements: HashMap::new(),
             ping_generation: 0,
             pinging: false,
+            order_dirty: false,
+            last_order: std::time::Instant::now(),
             ping_busy: HashSet::new(),
             ping_status: if en {
                 "Run a ping test to measure latency"
@@ -452,6 +533,7 @@ impl Controller {
             toast: warning.unwrap_or_default(),
             import_busy: false,
             site_statuses,
+            sites,
             site_generation: 0,
             all_processes: Vec::new(),
             proc_filter: String::new(),
@@ -584,6 +666,11 @@ impl Controller {
         }
         self.ping_generation = self.ping_generation.wrapping_add(1);
         self.pinging = true;
+        self.order_dirty = false;
+        self.last_order = std::time::Instant::now();
+        if servers.len() > 1 && self.state.settings.auto_sort_after_ping && self.sort_mode == 0 {
+            self.sort_mode = 1;
+        }
         self.ping_busy = servers.iter().map(|s| s.id.clone()).collect();
         self.ping_status = if self.state.settings.language_en {
             format!("Checked 0 of {}", servers.len())
@@ -606,7 +693,21 @@ impl Controller {
         }
     }
 
+    fn refresh_order_due(&mut self, now: std::time::Instant) -> bool {
+        if self.pinging
+            && self.order_dirty
+            && self.sort_mode == 1
+            && now.duration_since(self.last_order) >= std::time::Duration::from_secs(1)
+        {
+            self.last_order = now;
+            self.order_dirty = false;
+            return true;
+        }
+        false
+    }
+
     fn finish_ping(&mut self, reason: Option<String>, total: usize) {
+        self.order_dirty = false;
         let en = self.state.settings.language_en;
         use clash_api::DelayError;
         self.pinging = false;
@@ -852,6 +953,11 @@ impl Controller {
         };
         self.clear_sites();
         let _ = backend.send(ServiceCmd::Disconnect(session_id));
+    }
+
+    fn persist_sites(&mut self) {
+        self.state.custom_sites = self.sites.iter().skip(SITES.len()).map(Site::url).collect();
+        self.save_state();
     }
 
     fn clear_sites(&mut self) {
@@ -1247,11 +1353,14 @@ impl Controller {
         reconcile(&self.models.quick, quick_items);
 
         // Проверка сайтов (reconcile вместо пересоздания VecModel)
-        let site_models: Vec<SiteCheckItem> = SITES
+        ui.set_builtin_sites(SITES.len() as i32);
+        ui.set_sites_busy(self.site_statuses.iter().any(|st| st.checking));
+        let site_models: Vec<SiteCheckItem> = self
+            .sites
             .iter()
             .zip(self.site_statuses.iter())
-            .map(|((name, _, _), st)| SiteCheckItem {
-                name: SharedString::from(*name),
+            .map(|(site, st)| SiteCheckItem {
+                name: SharedString::from(site.name.as_str()),
                 status: SharedString::from(st.status.as_str()),
                 ok: st.ok,
                 failed: st.failed,
@@ -1487,7 +1596,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     let store = Store::new(default_data_dir());
     #[cfg(windows)]
-    let _instance = sysinfo::acquire_instance(store.dir())?;
+    let _instance = sysinfo::acquire_or_resume(store.dir())?;
     let recovery = sysproxy::cleanup_orphaned_proxy();
     let ui = AppWindow::new()?;
     let ui_weak = ui.as_weak();
@@ -1710,6 +1819,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     c.models.update_latency(&server_id, ping_value(&result));
                                 }
                                 c.measurements.insert(server_id, result);
+                                c.order_dirty = true;
                                 c.ping_status = if c.state.settings.language_en {
                                     format!("Checked {checked} of {total}")
                                 } else {
@@ -1854,7 +1964,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 proxy,
                                 windows,
                             } => {
-                                if generation != c.site_generation {
+                                if generation != c.site_generation || site_index >= c.sites.len() {
                                     continue;
                                 }
                                 let en = c.state.settings.language_en;
@@ -1862,8 +1972,11 @@ fn main() -> Result<(), slint::PlatformError> {
                                     Ok((code, ms)) => format!("HTTP {code}, {ms} ms"),
                                     Err(err) => err.clone(),
                                 };
-                                let mut log =
-                                    format!("{} · Proxy: {}", SITES[site_index].0, details(&proxy));
+                                let mut log = format!(
+                                    "{} · Proxy: {}",
+                                    c.sites[site_index].host,
+                                    details(&proxy)
+                                );
                                 if let Some(win) = &windows {
                                     log.push_str(&format!(" · TUN IPv4: {}", details(win)));
                                 }
@@ -1964,6 +2077,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 need_full = true;
                             }
                         }
+                    }
+                    if window_visible.get() && c.refresh_order_due(std::time::Instant::now()) {
+                        need_full = true;
                     }
                     if auto_connect {
                         c.connect_current(&backend);
@@ -2796,10 +2912,11 @@ fn main() -> Result<(), slint::PlatformError> {
         let backend = backend.clone();
         ui.on_check_site(move |idx| {
             let i = idx as usize;
-            let Some((_, host, path)) = SITES.get(i) else {
+            let mut c = ctrl.borrow_mut();
+            let Some(site) = c.sites.get(i) else {
                 return;
             };
-            let mut c = ctrl.borrow_mut();
+            let (host, path) = (site.host.clone(), site.path.clone());
             if c.telemetry.state != ConnState::Connected {
                 c.toast = if c.state.settings.language_en {
                     "Connect to VPN first to test site reachability".into()
@@ -2829,8 +2946,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = backend.send(ServiceCmd::CheckSite {
                 generation: c.site_generation,
                 site_index: i,
-                host: (*host).into(),
-                path: (*path).into(),
+                host,
+                path,
                 proxy_port: c.state.settings.mixed_port,
                 check_tun: c.telemetry.tun_active,
             });
@@ -2859,7 +2976,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             let port = c.state.settings.mixed_port;
             let en = c.state.settings.language_en;
-            for (i, (_, host, path)) in SITES.iter().enumerate() {
+            for i in 0..c.sites.len() {
                 if let Some(st) = c.site_statuses.get_mut(i) {
                     if st.checking {
                         continue;
@@ -2877,8 +2994,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = backend.send(ServiceCmd::CheckSite {
                     generation: c.site_generation,
                     site_index: i,
-                    host: (*host).into(),
-                    path: (*path).into(),
+                    host: c.sites[i].host.clone(),
+                    path: c.sites[i].path.clone(),
                     proxy_port: port,
                     check_tun: c.telemetry.tun_active,
                 });
@@ -3014,17 +3131,24 @@ fn main() -> Result<(), slint::PlatformError> {
         let ctrl = ctrl.clone();
         let ui_weak = ui_weak.clone();
         let backend = backend.clone();
-        ui.on_relaunch_as_admin(move || match sysinfo::relaunch_as_admin() {
-            Ok(()) => {
-                let _ = backend.send(ServiceCmd::Shutdown);
-                let _ = slint::quit_event_loop();
-            }
-            Err(e) => {
-                let mut c = ctrl.borrow_mut();
-                c.toast = e.clone();
-                c.push_log(e);
-                if let Some(ui) = ui_weak.upgrade() {
-                    c.sync_ui(&ui);
+        ui.on_relaunch_as_admin(move || {
+            let elevated = ctrl.borrow().is_admin;
+            match if elevated {
+                sysinfo::relaunch_standard()
+            } else {
+                sysinfo::relaunch_as_admin()
+            } {
+                Ok(()) => {
+                    let _ = backend.send(ServiceCmd::Shutdown);
+                    let _ = slint::quit_event_loop();
+                }
+                Err(e) => {
+                    let mut c = ctrl.borrow_mut();
+                    c.toast = e.clone();
+                    c.push_log(e);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        c.sync_ui(&ui);
+                    }
                 }
             }
         });
@@ -3140,6 +3264,91 @@ fn main() -> Result<(), slint::PlatformError> {
         c.sync_ui(&ui);
     }
 
+    {
+        let ctrl = ctrl.clone();
+        let weak = ui.as_weak();
+        ui.on_create_admin_shortcut(move || {
+            let mut c = ctrl.borrow_mut();
+            let en = c.state.settings.language_en;
+            c.toast = match sysinfo::admin_shortcut() {
+                Ok(()) if en => "Administrator shortcut created on the desktop.",
+                Ok(()) => "Ярлык «Fjord VPN (Admin)» создан на рабочем столе.",
+                Err(_) if en => "Could not create shortcut. Check desktop permissions or an existing shortcut.",
+                Err(_) => "Не удалось создать ярлык. Проверьте права на рабочий стол и наличие одноимённого ярлыка.",
+            }.into();
+            if let Some(ui) = weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let weak = ui.as_weak();
+        ui.on_add_site(move |raw| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut c = ctrl.borrow_mut();
+            let en = c.state.settings.language_en;
+            let message = match Site::parse(raw.as_str()) {
+                None => {
+                    if en {
+                        "Enter a domain or HTTPS URL without credentials (port 443)."
+                    } else {
+                        "Введите домен или HTTPS-ссылку без логина и пароля (порт 443)."
+                    }
+                }
+                Some(site)
+                    if c.sites
+                        .iter()
+                        .any(|s| s.host == site.host && s.path == site.path) =>
+                {
+                    if en {
+                        "Site already in list."
+                    } else {
+                        "Этот сайт уже в списке."
+                    }
+                }
+                Some(site) => {
+                    c.sites.push(site);
+                    c.site_statuses.push(SiteStatus {
+                        status: if en {
+                            "Click to test"
+                        } else {
+                            "Проверить"
+                        }
+                        .into(),
+                        ..Default::default()
+                    });
+                    c.persist_sites();
+                    ui.set_site_url(SharedString::new());
+                    ""
+                }
+            };
+            c.toast = message.into();
+            c.sync_ui(&ui);
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let weak = ui.as_weak();
+        ui.on_remove_site(move |idx| {
+            let mut c = ctrl.borrow_mut();
+            let i = idx as usize;
+            if !(SITES.len()..c.sites.len()).contains(&i)
+                || c.site_statuses.iter().any(|s| s.checking)
+            {
+                return;
+            }
+            c.site_generation = c.site_generation.wrapping_add(1);
+            c.sites.remove(i);
+            c.site_statuses.remove(i);
+            c.persist_sites();
+            c.toast.clear();
+            if let Some(ui) = weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
     // Автопроверка обновлений при запуске (если включена)
     {
         let mut c = ctrl.borrow_mut();
@@ -3222,6 +3431,14 @@ mod server_tests {
             })).unwrap());
         }
         c.proto_filter = 1;
+        c.pinging = true;
+        c.sort_mode = 1;
+        c.order_dirty = true;
+        let start = c.last_order;
+        assert!(!c.refresh_order_due(start + std::time::Duration::from_millis(999)));
+        assert!(c.refresh_order_due(start + std::time::Duration::from_secs(1)));
+        assert!(!c.refresh_order_due(start + std::time::Duration::from_secs(2)));
+        c.pinging = false;
         assert_eq!(c.best().unwrap().0.id, "B");
         c.measurements
             .insert("B".into(), Err(clash_api::DelayError::Timeout));
@@ -3273,6 +3490,30 @@ mod server_tests {
             Some("new")
         );
         assert!(state.servers[0].favorite);
+    }
+
+    #[test]
+    fn custom_sites_preserve_https_targets_and_deduplicate() {
+        let site = Site::parse(" HTTPS://Example.org:443/test?q=1#fragment ").unwrap();
+        assert_eq!(site.url(), "https://example.org/test?q=1");
+        assert_eq!(site.name, "example.org/test");
+        let (_, host, path) = SITES[0];
+        let list = site_list(&[
+            format!("https://{host}{path}"),
+            site.url(),
+            "example.org/test?q=1".into(),
+        ]);
+        assert_eq!(list.len(), SITES.len() + 1);
+        for invalid in [
+            "",
+            "http://example.org",
+            "https://user:pw@example.org",
+            "example.org:8080",
+            "a b",
+            "example.org\nheader",
+        ] {
+            assert!(Site::parse(invalid).is_none());
+        }
     }
 
     #[test]

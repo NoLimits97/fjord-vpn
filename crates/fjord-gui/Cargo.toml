@@ -1,6 +1,6 @@
 [package]
 name = "fjord-gui"
-version = "0.6.0"
+version = "0.6.1-rc.1"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/NoLimits97/fjord-vpn"
@@ -24,6 +24,7 @@ rustls = { version = "0.23", default-features = false, features = ["logging", "s
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
 webpki-roots = "1"
 webbrowser = "1"
+url = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

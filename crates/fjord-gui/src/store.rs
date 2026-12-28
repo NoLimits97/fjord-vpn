@@ -444,6 +444,8 @@ impl Default for Settings {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppState {
     #[serde(default)]
+    pub custom_sites: Vec<String>,
+    #[serde(default)]
     pub active_profile_id: String,
     #[serde(default)]
     pub active_server_id: String,
@@ -617,17 +619,33 @@ impl Store {
             }
         };
 
-        // Убираем устаревший встроенный демо-стенд WireGuard (`personal` без source_url).
+        // Match legacy IDs, never the displayed subscription name.
         let before_profiles = state.profiles.len();
-        let demo_ids: Vec<String> = state
-            .profiles
-            .iter()
-            .filter(|p| p.source_url.is_empty() && p.id == "personal")
-            .map(|p| p.id.clone())
-            .collect();
+        let demo_ids: Vec<String> =
+            state
+                .profiles
+                .iter()
+                .filter(|p| {
+                    p.source_url.is_empty()
+                        && (p.id == "personal"
+                            || (p.id == "work"
+                                && state.servers.iter().filter(|s| s.profile_id == p.id).all(
+                                    |s| {
+                                        matches!(
+                                            s.id.as_str(),
+                                            "work-fra" | "work-ams" | "work-sto" | "work-loc"
+                                        )
+                                    },
+                                )))
+                })
+                .map(|p| p.id.clone())
+                .collect();
         if !demo_ids.is_empty() {
             state.profiles.retain(|p| !demo_ids.contains(&p.id));
             state.servers.retain(|s| !demo_ids.contains(&s.profile_id));
+            state
+                .last_server_by_profile
+                .retain(|id, _| !demo_ids.contains(id));
             if state.profiles.len() != before_profiles {
                 migrated = true;
             }
@@ -773,6 +791,32 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_work_is_removed_but_real_work_subscriptions_survive() {
+        let dir = scratch_dir("demo-migration");
+        let store = Store::new(dir.clone());
+        let empty = store.load_with_warning().0;
+        assert!(empty.profiles.is_empty() && empty.servers.is_empty());
+        let mut state: AppState = serde_json::from_value(serde_json::json!({
+            "active_profile_id":"work", "active_server_id":"work-fra",
+            "profiles":[{"id":"work","name":"Работа"},{"id":"sub","name":"Работа","source_url":"https://example.org"}],
+            "servers":[{"profile_id":"work","city":"Demo","id":"work-fra"},{"profile_id":"sub","city":"Real","id":"real"}],
+            "last_server_by_profile":{"work":"work-fra","sub":"real"},
+            "custom_sites":["https://example.org/"]
+        })).unwrap();
+        store.save_state_only(&state).unwrap();
+        let clean = store.load_with_warning().0;
+        assert_eq!((clean.profiles.len(), clean.servers.len()), (1, 1));
+        assert_eq!(clean.active_profile_id, "sub");
+        assert_eq!(clean.active_server_id, "real");
+        assert_eq!(clean.custom_sites, state.custom_sites);
+        assert!(!clean.last_server_by_profile.contains_key("work"));
+        state.profiles[0].source_url = "https://example.org/work".into();
+        store.save_state_only(&state).unwrap();
+        assert_eq!(store.load_with_warning().0.profiles.len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn backup_and_invalid_state_survive_writes() {
