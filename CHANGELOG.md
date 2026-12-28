@@ -2,6 +2,12 @@
 
 All notable changes to Fjord VPN are documented in this file.
 
+## [0.5.0-rc.5] - 2026
+
+- The Windows updater downloads and opens the full Setup package after verifying its size and SHA-256 against GitHub release metadata. Upgrade from rc.4 or earlier manually.
+- Added `build-fast.ps1` for local GUI builds with optional uncompressed Setup packaging.
+- GitHub Actions now builds and tests the Windows installer on main. Preview releases reuse the verified installer from the same commit.
+
 ## [0.5.0-rc.4] - 2026
 
 ### Fixed

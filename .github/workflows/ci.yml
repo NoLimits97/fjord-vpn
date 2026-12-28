@@ -6,6 +6,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     name: Build & Test (Windows x64)
@@ -13,7 +16,9 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,3 +39,41 @@ jobs:
 
       - name: Build release binary (fjord-gui)
         run: cargo build --locked --release -p fjord-gui
+
+      - name: Prepare pinned Windows dependencies
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'fjord-rc4.exe'
+          $url = 'https://github.com/NoLimits97/fjord-vpn/releases/download/v0.5.0-rc.4/Fjord-Setup-x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $base -MaximumRetryCount 3
+          if ((Get-FileHash $base -Algorithm SHA256).Hash -ne 'd3fe8516f5c76a25af611e03a8dcbe491bcd692d27b5c349bd5357fa7fc5c6df') {
+            throw 'Unexpected base installer SHA-256'
+          }
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'installer\payload'
+          $proc = Start-Process -FilePath $base -ArgumentList @('--extract', ('"' + $dir + '"')) -WindowStyle Hidden -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw 'Base payload extraction failed' }
+          Copy-Item -LiteralPath 'target\release\fjord-vpn.exe' -Destination $dir -Force
+
+      - name: Build and verify Windows Setup
+        if: github.event_name == 'push'
+        id: setup
+        shell: powershell
+        run: |
+          & .\installer\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Setup build failed' }
+          $version = (Get-Item 'installer\dist\Fjord-Setup-x64.exe').VersionInfo.ProductVersion
+          $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+          $expected = ($metadata.packages | Where-Object name -eq 'fjord-gui').version
+          if (!$expected -or $version -ne $expected) { throw "Setup version $version does not match $expected" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Save verified Setup
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Fjord-Setup-x64-${{ steps.setup.outputs.version }}
+          path: installer/dist/Fjord-Setup-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

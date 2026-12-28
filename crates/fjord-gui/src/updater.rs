@@ -1,12 +1,5 @@
-//! GitHub release checking and opt-in, hash-verified Windows self-update.
-//!
-//! Integration: keep `check_github_updates(repo, include_beta)` for checking (the
-//! repo argument is retained for compatibility; releases are always official).
-//! Call `install_update(&info)` only from the explicit Install button. It returns
-//! once download and SHA256 verification are complete; the caller must then exit
-//! normally so the helper can replace the executable. After replacement starts,
-//! call `mark_startup_success()` as the final startup step. No profile/config
-//! paths are used.
+//! Only an explicit user action can launch the verified GitHub release installer.
+//! A successful handoff means Setup opened and the GUI should shut down gracefully.
 
 use serde::Deserialize;
 
@@ -14,6 +7,7 @@ use crate::subscription::http_get_json_status;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const OFFICIAL_REPO: &str = "NoLimits97/fjord-vpn";
+const SETUP_NAME: &str = "Fjord-Setup-x64.exe";
 
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
@@ -42,6 +36,11 @@ struct GhAsset {
     name: String,
     #[serde(default)]
     browser_download_url: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    size: u64,
+    digest: Option<String>,
 }
 
 pub fn english_error(error: &str) -> String {
@@ -59,11 +58,14 @@ pub fn english_error(error: &str) -> String {
         "GitHub вернул некорректную версию релиза" => {
             "Invalid GitHub release version"
         }
-        "в релизе отсутствует fjord-vpn.exe" => {
-            "Release is missing fjord-vpn.exe"
+        "В релизе нет готового Fjord-Setup-x64.exe" => {
+            "Release has no uploaded Fjord-Setup-x64.exe"
         }
-        "в релизе отсутствует fjord-vpn.exe.sha256" => {
-            "Release is missing the SHA-256 checksum"
+        "GitHub не указал корректный SHA-256 установщика" => {
+            "Missing or invalid installer SHA-256 from GitHub"
+        }
+        "Некорректный адрес или размер установщика" => {
+            "Invalid installer URL or size"
         }
         "Истекло время проверки обновления" => {
             "Update verification timed out"
@@ -113,6 +115,9 @@ pub async fn check_github_updates(_repo: &str, include_beta: bool) -> Result<Upd
         return Err("GitHub вернул некорректную версию релиза".into());
     }
     let has_update = is_newer(&rel.tag_name, CURRENT_VERSION);
+    if has_update {
+        setup_asset(&rel, &rel.tag_name)?;
+    }
     let notes = if rel.prerelease {
         format!("{} (pre-release)", rel.name)
     } else {
@@ -130,52 +135,62 @@ pub async fn check_github_updates(_repo: &str, include_beta: bool) -> Result<Upd
     })
 }
 
-/// Only an explicit install request reaches the handoff. Never run the
-/// downloaded executable or the replacement script with the GUI's admin rights.
+struct SetupAsset<'a> {
+    url: &'a str,
+    sha256: &'a str,
+    size: u64,
+}
+
+fn setup_asset<'a>(release: &'a GhRelease, tag: &str) -> Result<SetupAsset<'a>, String> {
+    if release.draft || release.tag_name != tag || valid_version(tag).is_none() {
+        return Err("тег релиза изменился, проверьте обновления снова".into());
+    }
+    let asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == SETUP_NAME && a.state == "uploaded")
+        .ok_or("В релизе нет готового Fjord-Setup-x64.exe")?;
+    let url = format!("https://github.com/{OFFICIAL_REPO}/releases/download/{tag}/{SETUP_NAME}");
+    if asset.browser_download_url != url || !(1..=256 * 1024 * 1024).contains(&asset.size) {
+        return Err("Некорректный адрес или размер установщика".into());
+    }
+    let sha256 = asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("GitHub не указал корректный SHA-256 установщика")?;
+    Ok(SetupAsset {
+        url: &asset.browser_download_url,
+        sha256,
+        size: asset.size,
+    })
+}
+
 #[cfg(windows)]
 pub async fn install_update(info: &UpdateInfo) -> Result<(), String> {
     if !info.has_update || !is_newer(&info.latest_tag, CURRENT_VERSION) {
         return Err("обновление не подтверждено проверкой версии".into());
     }
-    let api = format!(
-        "https://api.github.com/repos/{OFFICIAL_REPO}/releases/tags/{}",
-        info.latest_tag
-    );
+    let token = crate::service::generate_session_secret();
+    if crate::sysinfo::is_elevated() {
+        return run_powershell(&info.latest_tag, &token, None, None).await;
+    }
+    launch_setup(&info.latest_tag, &token, None).await
+}
+
+// Obtain trusted metadata in the standard-user process. No caller-supplied
+// URL, path or checksum crosses the Explorer command line.
+#[cfg(windows)]
+async fn launch_setup(tag: &str, token: &str, gui_pid: Option<u32>) -> Result<(), String> {
+    let api = format!("https://api.github.com/repos/{OFFICIAL_REPO}/releases/tags/{tag}");
     let (status, body) = http_get_json_status(&api).await?;
     if !(200..300).contains(&status) {
         return Err(format!("GitHub release API вернул HTTP {status}"));
     }
-    let rel: GhRelease = serde_json::from_slice(&body).map_err(|e| format!("JSON GitHub: {e}"))?;
-    if rel.draft || rel.tag_name != info.latest_tag {
-        return Err("тег релиза изменился, проверьте обновления снова".into());
-    }
-    let exe = rel
-        .assets
-        .iter()
-        .find(|a| a.name == "fjord-vpn.exe")
-        .ok_or("в релизе отсутствует fjord-vpn.exe")?;
-    let sum = rel
-        .assets
-        .iter()
-        .find(|a| a.name == "fjord-vpn.exe.sha256")
-        .ok_or("в релизе отсутствует fjord-vpn.exe.sha256")?;
-    let url = release_url(&info.latest_tag);
-    if exe.browser_download_url != url || sum.browser_download_url != format!("{url}.sha256") {
-        return Err("Неожиданный адрес файла релиза".into());
-    }
-    let token = crate::service::generate_session_secret();
-    run_powershell(
-        &info.latest_tag,
-        &token,
-        crate::sysinfo::is_elevated(),
-        None,
-    )
-    .await
-}
-
-#[cfg(windows)]
-fn release_url(tag: &str) -> String {
-    format!("https://github.com/{OFFICIAL_REPO}/releases/download/{tag}/fjord-vpn.exe")
+    let release: GhRelease =
+        serde_json::from_slice(&body).map_err(|e| format!("JSON GitHub: {e}"))?;
+    run_powershell(tag, token, Some(setup_asset(&release, tag)?), gui_pid).await
 }
 
 #[cfg(not(windows))]
@@ -183,39 +198,28 @@ pub async fn install_update(_info: &UpdateInfo) -> Result<(), String> {
     Err("установка обновлений поддерживается только в Windows".into())
 }
 
-/// Called by main.rs after the new process completed its normal startup.
-#[cfg(windows)]
-pub fn mark_startup_success() {
-    let Ok(token) = std::env::var("FJORD_UPDATE_HANDSHAKE") else {
-        return;
-    };
-    if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return;
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let path = exe.with_file_name(format!("fjord-update-{token}.ready"));
-        if crate::store::atomic_write(&path, std::process::id().to_string().as_bytes()).is_ok() {
-            notify_icon_change();
-        }
-    }
-}
-
+// The standard-user installer script holds this event while Setup is open.
+// Both the optional Explorer helper and the GUI can observe it without writing
+// privileged files or requiring a writable application directory.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn notify_icon_change() {
-    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-    // SAFETY: ASSOCCHANGED is a global shell notification with no item pointers.
+fn setup_started(event: &[u16]) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, WAIT_OBJECT_0},
+        System::Threading::{OpenEventW, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE},
+    };
+    // SAFETY: the name is NUL terminated by run_powershell. We only wait
+    // on a successfully opened handle and close it once.
     unsafe {
-        SHChangeNotify(
-            SHCNE_ASSOCCHANGED as i32,
-            SHCNF_IDLIST,
-            std::ptr::null(),
-            std::ptr::null(),
-        );
+        let handle = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, event.as_ptr());
+        if handle == 0 {
+            return false;
+        }
+        let started = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        started
     }
 }
-#[cfg(not(windows))]
-pub fn mark_startup_success() {}
 
 fn valid_version(input: &str) -> Option<(u64, u64, u64, Vec<Identifier>)> {
     let s = input
@@ -336,7 +340,7 @@ pub fn run_update_helper(request: &str) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())
-        .and_then(|rt| rt.block_on(run_powershell(tag, token, false, Some(pid))));
+        .and_then(|rt| rt.block_on(launch_setup(tag, token, Some(pid))));
     if let Err(message) = &result {
         let _ = crate::store::atomic_write(&failed, message.as_bytes());
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -349,21 +353,29 @@ pub fn run_update_helper(request: &str) -> Result<(), String> {
 async fn run_powershell(
     tag: &str,
     token: &str,
-    via_explorer: bool,
+    setup: Option<SetupAsset<'_>>,
     gui_pid: Option<u32>,
 ) -> Result<(), String> {
     use std::process::Stdio;
     use tokio::process::Command;
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
-    let verified = target.with_file_name(format!("fjord-update-{token}.verified"));
-    let script = if via_explorer {
-        include_str!("dispatch-update.ps1")
-    } else {
-        include_str!("install.ps1")
-    };
+    let event: Vec<u16> = format!("Local\\FjordSetupStarted-{token}\0")
+        .encode_utf16()
+        .collect();
+    let via_explorer = setup.is_none();
     let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет SystemRoot")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut child = Command::new(shell)
+    let mut command = Command::new(&shell);
+    let script = if let Some(asset) = setup {
+        command
+            .env("FJORD_RELEASE_URL", asset.url)
+            .env("FJORD_SETUP_SHA256", asset.sha256)
+            .env("FJORD_SETUP_SIZE", asset.size.to_string());
+        include_str!("install.ps1")
+    } else {
+        include_str!("dispatch-update.ps1")
+    };
+    let mut child = command
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -371,7 +383,7 @@ async fn run_powershell(
             "-Command",
             script,
         ])
-        .env("FJORD_RELEASE_URL", release_url(tag))
+        .env("PSModulePath", shell.with_file_name("Modules"))
         .env("FJORD_RELEASE_TAG", tag)
         .env("FJORD_UPDATE_TARGET", &target)
         .env("FJORD_UPDATE_PARENT", std::process::id().to_string())
@@ -410,7 +422,7 @@ async fn run_powershell(
         })
     });
     for _ in 0..900 {
-        if std::fs::read_to_string(&verified).is_ok_and(|s| s == token) {
+        if setup_started(&event) {
             return Ok(());
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -432,6 +444,44 @@ async fn run_powershell(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn setup_only_release_requires_official_url_size_and_github_digest() {
+        let tag = "v9.0.0-rc.2";
+        let hash = "ab".repeat(32);
+        let mut release: GhRelease = serde_json::from_value(serde_json::json!({
+            "tag_name": tag,
+            "assets": [{
+                "name": "Fjord-Setup-x64.exe", "state": "uploaded", "size": 42344448,
+                "digest": format!("sha256:{hash}"),
+                "browser_download_url": "https://github.com/NoLimits97/fjord-vpn/releases/download/v9.0.0-rc.2/Fjord-Setup-x64.exe"
+            }]
+        })).unwrap();
+        let asset = setup_asset(&release, tag).unwrap();
+        assert_eq!(asset.sha256, hash);
+        assert_eq!(asset.size, 42344448);
+        assert!(asset.url.ends_with(SETUP_NAME));
+        assert!(setup_asset(&release, "v9.0.0").is_err());
+        release.draft = true;
+        assert!(setup_asset(&release, tag).is_err());
+        release.draft = false;
+        for digest in [
+            None,
+            Some("sha256:abc".into()),
+            Some(format!("sha256:{}", "x".repeat(64))),
+        ] {
+            release.assets[0].digest = digest;
+            assert!(setup_asset(&release, tag).is_err());
+        }
+        release.assets[0].digest = Some(format!("sha256:{hash}"));
+        release.assets[0].size = 0;
+        assert!(setup_asset(&release, tag).is_err());
+        release.assets[0].size = 42344448;
+        release.assets[0].browser_download_url = "https://example.com/Fjord-Setup-x64.exe".into();
+        assert!(setup_asset(&release, tag).is_err());
+        release.assets.clear();
+        assert!(setup_asset(&release, tag).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn update_helper_accepts_only_a_pid_nonce_and_new_version() {

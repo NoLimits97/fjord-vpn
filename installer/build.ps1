@@ -23,16 +23,21 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$PayloadDir = (Join-Path $PSScriptRoot 'payload'),
-    [string]$SvgPath    = (Join-Path $PSScriptRoot '..\crates\fjord-gui\assets\fjord.svg'),
-    [string]$InputsCsv  = (Join-Path $PSScriptRoot 'INPUTS.csv')
+    [string]$PayloadDir,
+    [string]$SvgPath,
+    [string]$InputsCsv,
+    [switch]$Quick
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $Root          = $PSScriptRoot
-$BuildDir      = Join-Path $Root 'build'
+if (!$PayloadDir) { $PayloadDir = Join-Path $Root 'payload' }
+if (!$SvgPath) { $SvgPath = Join-Path $Root '..\crates\fjord-gui\assets\fjord.svg' }
+if (!$Quick -and !$PSBoundParameters.ContainsKey('InputsCsv')) { $InputsCsv = Join-Path $Root 'INPUTS.csv' }
+$OutputRoot    = if ($Quick) { Join-Path (Split-Path -Parent $Root) 'target\quick' } else { $Root }
+$BuildDir      = Join-Path $OutputRoot 'build'
 $Staging       = Join-Path $BuildDir 'staging'
 $CabPath       = Join-Path $BuildDir 'payload.cab'
 $DdfPath       = Join-Path $BuildDir 'payload.ddf'
@@ -46,7 +51,7 @@ $UninstExe     = Join-Path $BuildDir 'uninstall.exe'
 # Deliberately includes a space to exercise argument quoting on every build
 $VerifyDir     = Join-Path $BuildDir 'verify space check'
 $SelfTestDir   = Join-Path $BuildDir 'selftest'
-$DistDir       = Join-Path $Root 'dist'
+$DistDir       = Join-Path $OutputRoot 'dist'
 $ExePath       = Join-Path $DistDir 'Fjord-Setup-x64.exe'
 
 $SrcCore       = Join-Path $Root 'src\SetupCore.cs'
@@ -206,7 +211,8 @@ foreach ($key in $payloadExpected.Keys) {
 Write-Host ("PASS staged {0} files ({1} bytes raw)" -f $stagedRel.Count, $rawTotal)
 
 # --- 3. Solid LZX:21 Cabinet + SHA-256 manifest + GeneratedMeta.cs ----------
-Write-Step "3/8 build solid LZX:21 Cabinet (makecab.exe) and SHA-256 manifest"
+$compression = if ($Quick) { 'uncompressed' } else { 'LZX:21' }
+Write-Step "3/8 build $compression Cabinet (makecab.exe) and SHA-256 manifest"
 $ordered = $stagedFiles | Sort-Object { $_.FullName.Substring($Staging.Length + 1) }
 $manifestLines = [System.Collections.Generic.List[string]]::new()
 foreach ($f in $ordered) {
@@ -227,7 +233,7 @@ $ddfLines = @(
     '.Set CompressionType=LZX',
     '.Set CompressionMemory=21',
     '.Set Cabinet=ON',
-    '.Set Compress=ON',
+    $(if ($Quick) { '.Set Compress=OFF' } else { '.Set Compress=ON' }),
     '.Set MaxDiskSize=0',
     '.Set UniqueFiles=OFF',
     '.Set InfFileName=setup.inf',
@@ -296,11 +302,12 @@ namespace FjordSetup
 [System.IO.File]::WriteAllText($MetaCsPath, $metaCs, $utf8NoBom)
 
 $cabBytes = (Get-Item -LiteralPath $CabPath).Length
-Write-Host ("PASS LZX:21 CAB: {0} bytes ({1:N2} MB, {2:N1}% of raw), manifest: {3} entries" -f $cabBytes, ($cabBytes / 1MB), (100.0 * $cabBytes / $rawTotal), $manifestLines.Count)
+Write-Host ("PASS $compression CAB: {0} bytes ({1:N2} MB, {2:N1}% of raw), manifest: {3} entries" -f $cabBytes, ($cabBytes / 1MB), (100.0 * $cabBytes / $rawTotal), $manifestLines.Count)
 
 # --- 4. Icon: SVG -> multi-size ICOs ----------------------------------------
 Write-Step "4/8 generate Fjord fox icons (assets\fjord.svg -> build\fjord.ico + fjord-uninst.ico)"
 $cscIcoArgs = @(
+    '/codepage:65001',
     '/nologo',
     '/target:exe',
     '/platform:x64',
@@ -326,6 +333,7 @@ Write-Host ("PASS icons: main {0} bytes, uninstaller {1} bytes" -f $icoInfo.Leng
 # --- 5. Compile standalone uninstall.exe + dist\Fjord-Setup-x64.exe ---------
 Write-Step "5/8 compile local uninstall.exe and dist\Fjord-Setup-x64.exe (x64, winexe)"
 $cscUninstArgs = @(
+    '/codepage:65001',
     '/nologo',
     '/target:winexe',
     '/platform:x64',
@@ -347,6 +355,7 @@ if ($LASTEXITCODE -ne 0) { Fail "uninstall.exe compilation failed (csc exit code
 
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 $cscSetupArgs = @(
+    '/codepage:65001',
     '/nologo',
     '/target:winexe',
     '/platform:x64',
@@ -369,6 +378,11 @@ $cscSetupArgs = @(
 if ($LASTEXITCODE -ne 0) { Fail "Fjord-Setup-x64.exe compilation failed (csc exit code $LASTEXITCODE)" }
 $cscVersion = (Get-Item -LiteralPath $CscPath).VersionInfo.FileVersion
 Write-Host ("PASS compiled: uninstall.exe ({0} bytes) + {1} (csc {2})" -f (Get-Item -LiteralPath $UninstExe).Length, $ExePath, $cscVersion)
+
+if ($Quick) {
+    Write-Host "Local Setup only (no release QA): $ExePath"
+    return
+}
 
 # --- 6. Composition verification (no installation, path with spaces) --------
 Write-Step "6/8 verify composition in isolated dir with spaces (no installation)"

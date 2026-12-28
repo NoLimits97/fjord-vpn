@@ -231,7 +231,7 @@ export component AppWindow inherits Window {
     in-out property <string> import-url: "";
     in property <bool> import-busy: false;
 
-    in property <string> app-version: "v0.5.0-rc.4";
+    in property <string> app-version: "v0.5.0-rc.5";
     in-out property <string> github-repo: "NoLimits97/fjord-vpn";
     in-out property <bool> auto-check-updates: true;
     in-out property <bool> include-beta-updates: false;
@@ -1806,7 +1806,7 @@ export component AppWindow inherits Window {
                                             }
                                             OutlineButton { label: Theme.en ? "Open release" : "Открыть релиз"; disabled: root.update-busy; clicked => { root.open-release-url(); } }
                                         }
-                                        if root.update-available: PrimaryButton { label: Theme.en ? "Install & restart" : "Установить и перезапустить"; disabled: root.update-busy; clicked => { root.install-update(); } }
+                                        if root.update-available: PrimaryButton { label: Theme.en ? "Download and run Setup" : "Скачать и запустить установщик"; disabled: root.update-busy; clicked => { root.install-update(); } }
                                         Rectangle {
                                             min-height: Theme.row-h; border-radius: 11px; background: Theme.bg; border-width: 1px; border-color: Theme.line;
                                             HorizontalLayout {
@@ -2157,7 +2157,7 @@ export component AppWindow inherits Window {
                                         }
                                         OutlineButton { label: Theme.en ? "Open release" : "Открыть релиз"; compact: true; disabled: root.update-busy; clicked => { root.open-release-url(); } }
                                     }
-                                    if root.update-available: PrimaryButton { label: Theme.en ? "Install & restart" : "Установить и перезапустить"; compact: true; disabled: root.update-busy; clicked => { root.install-update(); } }
+                                    if root.update-available: PrimaryButton { label: Theme.en ? "Download and run Setup" : "Скачать и запустить установщик"; compact: true; disabled: root.update-busy; clicked => { root.install-update(); } }
                                     Rectangle {
                                         min-height: Theme.row-h; border-radius: 10px; background: Theme.bg; border-width: 1px; border-color: Theme.line;
                                         HorizontalLayout {

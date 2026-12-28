@@ -182,7 +182,7 @@ pub enum UiEvent {
         windows: Option<Result<(u16, u32), String>>,
     },
     UpdateChecked(Result<UpdateInfo, String>),
-    UpdateStaged(Result<(), String>),
+    SetupLaunched(Result<(), String>),
 }
 
 #[derive(Debug)]
@@ -367,7 +367,7 @@ where
                         ServiceCmd::InstallUpdate(info) => {
                             let notify = emit.clone();
                             tokio::spawn(async move {
-                                notify(UiEvent::UpdateStaged(
+                                notify(UiEvent::SetupLaunched(
                                     crate::updater::install_update(&info).await,
                                 ));
                             });

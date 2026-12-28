@@ -10,6 +10,20 @@ This guide covers building the Rust workspace, running tests, assembling a porta
 
 ## 1. Build the GUI client
 
+### GitHub Actions
+
+Each push to `main` runs the Windows CI job. The runner builds the release client, verifies the pinned rc.4 installer before extracting its cores and Wintun, replaces the old client with the new binary and runs the full Setup build and self-tests. CI retains the versioned Setup artifact for 14 days. Keep the pinned release available until switching to a new dependency bundle.
+
+To publish a preview, wait for CI to pass on the current main commit. Under **Actions → Publish Windows preview → Run workflow**, select `main`, enter the Cargo version without the leading `v` and provide release notes. The workflow reuses that commit's artifact, uploads only `Fjord-Setup-x64.exe` and checks its SHA-256 before making the draft public. No personal token is required.
+
+### Local iteration
+
+Run `.\build-fast.ps1` for a local client in `target\quick\payload`. Add `-Setup` to also create `target\quick\dist\Fjord-Setup-x64.exe`. The script reuses the Cargo dev cache. The first build on a new machine still needs to compile dependencies. It looks for the cores and Wintun in the repository root or `installer\payload`.
+
+Quick builds use unoptimized code and an uncompressed cabinet. They skip release QA and are for local testing only.
+
+### Release build
+
 ```powershell
 cargo build --locked --release -p fjord-gui
 ```
@@ -82,3 +96,5 @@ The build pipeline automatically:
 4. Generates multi-resolution `.ico` resources from `fjord.svg`.
 5. Compiles standalone `uninstall.exe` and `installer\dist\Fjord-Setup-x64.exe`.
 6. Verifies embedded payload extraction (`--verify`) and runs isolated install/update/rollback/uninstall self-tests (`--selftest`) with zero host registry or shortcut changes.
+
+Publish only `installer\dist\Fjord-Setup-x64.exe` as a GitHub release asset under the matching version tag. Wait for the upload to finish and GitHub to supply its SHA-256 digest before publishing the draft. The updater reads the digest directly from the release API.

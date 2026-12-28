@@ -1,0 +1,61 @@
+name: Publish Windows preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'RC version without v (for example 0.5.0-rc.5)'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes (Markdown)'
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: publish-windows-preview
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Fetch the verified installer for this exact commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
+          run_id=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success" --jq '.workflow_runs[0].id // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "::error::Wait for successful main CI on $GITHUB_SHA before publishing"
+            exit 1
+          fi
+          gh run download "$run_id" --name "Fjord-Setup-x64-$VERSION" --dir out
+          test -s out/Fjord-Setup-x64.exe
+          echo "Using https://github.com/$GH_REPO/actions/runs/$run_id" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish only Setup after checking the uploaded digest
+        env:
+          NOTES: ${{ inputs.notes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          file=out/Fjord-Setup-x64.exe
+          digest=$(sha256sum "$file" | cut -d' ' -f1)
+          printf '%s\n\n### SHA-256\n\n```text\n%s  Fjord-Setup-x64.exe\n```\n' "$NOTES" "$digest" > notes.md
+          gh release create "$tag" "$file" --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Fjord VPN $VERSION (Preview)" --notes-file notes.md
+          id=$(gh release view "$tag" --json databaseId --jq '.databaseId')
+          gh api "repos/$GH_REPO/releases/$id" | jq -e --arg sha "sha256:$digest" --arg commit "$GITHUB_SHA" '
+            .draft and .prerelease and .target_commitish == $commit and
+            (.assets | length) == 1 and .assets[0].name == "Fjord-Setup-x64.exe" and
+            .assets[0].state == "uploaded" and .assets[0].digest == $sha'
+          gh release edit "$tag" --draft=false --prerelease

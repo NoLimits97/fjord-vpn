@@ -14,7 +14,7 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> **Preview · 0.5.0-rc.4**
+> **Preview · 0.5.0-rc.5**
 > Both bundled routing cores (`Mihomo` and `clash-rs`) are verified on local routes. External traffic routing in TUN mode with a live subscription and the full GitHub self-update cycle are undergoing final verification.
 >
 > **Bring your own subscription:** Fjord VPN is a desktop client only and does not provide, bundle, or sell VPN servers.
@@ -41,7 +41,9 @@ To build the preview from source, follow [docs/BUILD.md](docs/BUILD.md) and plac
 
 ### Updates and shortcuts
 
-Starting with rc.4, you can initiate an update while running as administrator. The client restarts with standard user rights. Restart as administrator in Settings to use TUN again. If Explorer is unavailable or your user account cannot write to the installation directory, use Setup.
+Run `Fjord-Setup-x64.exe` manually when upgrading from rc.4 or earlier. From rc.5 onward, enable pre-releases for RC builds, check for updates, then choose **Download and run Setup**. Fjord compares the download size and SHA-256 with GitHub release metadata and closes once Setup opens. Confirm the upgrade in Setup. This updates the installed client, cores and Wintun. A portable copy stays in place.
+
+If Fjord is elevated, Windows Explorer launches the update with standard user rights. Restart as administrator in Settings to use TUN again.
 
 To restore a missing Start menu or desktop shortcut, run Setup again, select the desired shortcuts and choose repair or update. Both boxes start unchecked on this screen. Existing shortcuts are preserved.
 

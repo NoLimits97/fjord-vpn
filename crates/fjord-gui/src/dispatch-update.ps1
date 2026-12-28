@@ -17,7 +17,7 @@ $requestName = 'Local\FjordUpdate-' + $parent.Id + '-' + $env:FJORD_UPDATE_ID + 
 $request = [Threading.EventWaitHandle]::new($true, [Threading.EventResetMode]::ManualReset, $requestName)
 $desktop.Document.Application.ShellExecute($parent.Path, $arguments, $dir, 'open', 0)
 
-# The GUI watches the verified marker. Keep its error pipe and request alive.
+# The GUI waits for the Setup window. Keep its error pipe and request alive.
 while (!$parent.HasExited) {
     if ([IO.File]::Exists($prefix + '.failed')) {
         [Console]::Error.WriteLine([IO.File]::ReadAllText($prefix + '.failed'))

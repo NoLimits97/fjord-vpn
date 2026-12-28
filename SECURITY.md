@@ -18,7 +18,7 @@ We will acknowledge receipt and work on a fix and coordinated disclosure.
 
 ## Release Verification & Code Signing
 
-- Official release assets are published under `NoLimits97/fjord-vpn` on GitHub Releases along with SHA-256 checksum files (`fjord-vpn.exe.sha256` and `SHA256SUMS.txt`).
+- The Windows updater uses `Fjord-Setup-x64.exe` from the official `NoLimits97/fjord-vpn` GitHub release. It requires the asset's exact URL, size and SHA-256 digest from the GitHub API. A missing digest or a mismatch blocks launch.
 - Always verify the SHA-256 hash of downloaded binaries before running them.
 - **Code signing notice:** Preview builds (including `0.5.0-rc.2`) are **not** signed with an Authenticode code-signing certificate. Windows SmartScreen may show an unknown publisher warning. Furthermore, verifying a SHA-256 checksum downloaded from the same release page does not replace a cryptographic publisher signature.
 - If you require full assurance, build Fjord VPN from source following [docs/BUILD.md](docs/BUILD.md) and obtain signed `wintun.dll` and upstream cores directly from their official repositories listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1873,7 +1873,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 }
                                 need_full = true;
                             }
-                            UiEvent::UpdateStaged(result) => {
+                            UiEvent::SetupLaunched(result) => {
                                 c.update_busy = false;
                                 match result {
                                     Ok(()) => {
@@ -3005,9 +3005,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(info) = c.update_info.clone().filter(|info| info.has_update) {
                 c.update_busy = true;
                 c.update_status = if c.state.settings.language_en {
-                    "Downloading and checking the update…"
+                    "Downloading and verifying Setup. Fjord will close when Setup opens."
                 } else {
-                    "Загрузка и проверка обновления…"
+                    "Загружаем и проверяем установщик. Когда он откроется, Fjord закроется."
                 }
                 .into();
                 let _ = backend.send(ServiceCmd::InstallUpdate(info));
@@ -3128,10 +3128,6 @@ fn main() -> Result<(), slint::PlatformError> {
     slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
         sysinfo::apply_window_titlebar_theme(initial_dark);
     });
-    slint::Timer::single_shot(
-        std::time::Duration::from_millis(750),
-        updater::mark_startup_success,
-    );
     let run_res = slint::run_event_loop_until_quit();
     let _ = backend.send(ServiceCmd::Shutdown);
     drop(ctrl.borrow_mut().writer.take());
