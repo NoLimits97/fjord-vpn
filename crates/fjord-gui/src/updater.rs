@@ -50,8 +50,8 @@ pub fn english_error(error: &str) -> String {
         "GitHub API ограничил запросы (HTTP 403)" => {
             "GitHub API rate limit (HTTP 403)"
         }
-        "Для установки обновления запустите Fjord без прав администратора." => {
-            "Restart Fjord without administrator rights to update."
+        "Не удалось запустить обновление через Проводник Windows." => {
+            "Could not start the update through Windows Explorer."
         }
         "подходящих релизов в репозитории пока нет" => {
             "No compatible releases found"
@@ -130,13 +130,10 @@ pub async fn check_github_updates(_repo: &str, include_beta: bool) -> Result<Upd
     })
 }
 
-/// Stages and installs only the official release executable. Invoke only after an
-/// explicit user action. The script runs unelevated and refuses an elevated app.
+/// Only an explicit install request reaches the handoff. Never run the
+/// downloaded executable or the replacement script with the GUI's admin rights.
 #[cfg(windows)]
 pub async fn install_update(info: &UpdateInfo) -> Result<(), String> {
-    if crate::sysinfo::is_elevated() {
-        return Err("Для установки обновления запустите Fjord без прав администратора.".into());
-    }
     if !info.has_update || !is_newer(&info.latest_tag, CURRENT_VERSION) {
         return Err("обновление не подтверждено проверкой версии".into());
     }
@@ -162,14 +159,23 @@ pub async fn install_update(info: &UpdateInfo) -> Result<(), String> {
         .iter()
         .find(|a| a.name == "fjord-vpn.exe.sha256")
         .ok_or("в релизе отсутствует fjord-vpn.exe.sha256")?;
-    let url = format!(
-        "https://github.com/{OFFICIAL_REPO}/releases/download/{}/fjord-vpn.exe",
-        info.latest_tag
-    );
+    let url = release_url(&info.latest_tag);
     if exe.browser_download_url != url || sum.browser_download_url != format!("{url}.sha256") {
         return Err("Неожиданный адрес файла релиза".into());
     }
-    run_powershell(&url).await
+    let token = crate::service::generate_session_secret();
+    run_powershell(
+        &info.latest_tag,
+        &token,
+        crate::sysinfo::is_elevated(),
+        None,
+    )
+    .await
+}
+
+#[cfg(windows)]
+fn release_url(tag: &str) -> String {
+    format!("https://github.com/{OFFICIAL_REPO}/releases/download/{tag}/fjord-vpn.exe")
 }
 
 #[cfg(not(windows))]
@@ -188,7 +194,24 @@ pub fn mark_startup_success() {
     }
     if let Ok(exe) = std::env::current_exe() {
         let path = exe.with_file_name(format!("fjord-update-{token}.ready"));
-        let _ = crate::store::atomic_write(&path, std::process::id().to_string().as_bytes());
+        if crate::store::atomic_write(&path, std::process::id().to_string().as_bytes()).is_ok() {
+            notify_icon_change();
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn notify_icon_change() {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    // SAFETY: ASSOCCHANGED is a global shell notification with no item pointers.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
     }
 }
 #[cfg(not(windows))]
@@ -289,12 +312,55 @@ fn is_newer(remote: &str, current: &str) -> bool {
 }
 
 #[cfg(windows)]
-async fn run_powershell(url: &str) -> Result<(), String> {
+fn parse_request(request: &str) -> Option<(u32, &str, &str)> {
+    let (parent, rest) = request.split_once(':')?;
+    let (token, tag) = rest.split_once(':')?;
+    let pid = parent.parse::<u32>().ok()?;
+    (pid != 0
+        && token.len() == 32
+        && token.bytes().all(|b| b.is_ascii_hexdigit())
+        && is_newer(tag, CURRENT_VERSION))
+    .then_some((pid, token, tag))
+}
+
+/// Runs before the instance lock and all GUI, profile and proxy initialization.
+#[cfg(windows)]
+pub fn run_update_helper(request: &str) -> Result<(), String> {
+    let (pid, token, tag) = parse_request(request).ok_or("Invalid update request")?;
+    if crate::sysinfo::is_elevated() {
+        return Err("Update helper must run without administrator rights".into());
+    }
+    let target = std::env::current_exe().map_err(|e| e.to_string())?;
+    let failed = target.with_file_name(format!("fjord-update-{token}.failed"));
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+        .and_then(|rt| rt.block_on(run_powershell(tag, token, false, Some(pid))));
+    if let Err(message) = &result {
+        let _ = crate::store::atomic_write(&failed, message.as_bytes());
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = std::fs::remove_file(failed);
+    }
+    result
+}
+
+#[cfg(windows)]
+async fn run_powershell(
+    tag: &str,
+    token: &str,
+    via_explorer: bool,
+    gui_pid: Option<u32>,
+) -> Result<(), String> {
     use std::process::Stdio;
     use tokio::process::Command;
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
-    let token = crate::service::generate_session_secret();
     let verified = target.with_file_name(format!("fjord-update-{token}.verified"));
+    let script = if via_explorer {
+        include_str!("dispatch-update.ps1")
+    } else {
+        include_str!("install.ps1")
+    };
     let shell = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Нет SystemRoot")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let mut child = Command::new(shell)
@@ -303,12 +369,17 @@ async fn run_powershell(url: &str) -> Result<(), String> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            include_str!("install.ps1"),
+            script,
         ])
-        .env("FJORD_RELEASE_URL", url)
+        .env("FJORD_RELEASE_URL", release_url(tag))
+        .env("FJORD_RELEASE_TAG", tag)
         .env("FJORD_UPDATE_TARGET", &target)
         .env("FJORD_UPDATE_PARENT", std::process::id().to_string())
-        .env("FJORD_UPDATE_ID", &token)
+        .env(
+            "FJORD_UPDATE_GUI",
+            gui_pid.unwrap_or_else(std::process::id).to_string(),
+        )
+        .env("FJORD_UPDATE_ID", token)
         .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -347,6 +418,9 @@ async fn run_powershell(url: &str) -> Result<(), String> {
                 Some(task) => task.await.unwrap_or_default(),
                 None => String::new(),
             };
+            if via_explorer && detail.is_empty() {
+                return Err("Не удалось запустить обновление через Проводник Windows.".into());
+            }
             return Err(format!("PowerShell ({status}) {detail}"));
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -358,6 +432,25 @@ async fn run_powershell(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn update_helper_accepts_only_a_pid_nonce_and_new_version() {
+        let token = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            parse_request(&format!("123:{token}:v9.0.0-rc.2")),
+            Some((123, token, "v9.0.0-rc.2"))
+        );
+        for invalid in [
+            format!("0:{token}:v9.0.0"),
+            format!("123:{token}:{CURRENT_VERSION}"),
+            format!("123:{token}:v9.0.0/other"),
+            format!("123:{token}:https://example.com"),
+            "123:../bad:v9.0.0".into(),
+        ] {
+            assert!(parse_request(&invalid).is_none());
+        }
+    }
+
     #[test]
     fn compares_semver_prerelease() {
         assert!(is_newer("v0.5.0", "0.4.0"));

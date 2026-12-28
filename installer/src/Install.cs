@@ -8,8 +8,7 @@
 //   is moved or deleted.
 // - Installed copy is detected strictly by the uninstall record, never by shortcuts.
 // - First install creates shortcuts (Start Menu ON, Desktop OFF by default) per checkboxes.
-//   Re-run / repair / update NEVER create, search, overwrite or delete shortcuts,
-//   even when a .lnk was moved, renamed or deleted.
+//   Repair / update create missing shortcuts only by explicit request.
 // - Pre-flight writability check probes the nearest existing ancestor directory so
 //   cancelling or failing pre-flight leaves zero newly created directories on disk.
 // - Replace uses a same-volume staging directory + per-file backup of changed files,
@@ -403,9 +402,8 @@ namespace FjordSetup
     {
         public string InstallDir;
         public string DisplayVersionOverride; // optional (used in version A -> B self-test)
-        public bool FirstInstall;             // shortcuts allowed ONLY when true
-        public bool CreateStartMenu;          // honored ONLY when FirstInstall
-        public bool CreateDesktop;            // honored ONLY when FirstInstall
+        public bool CreateStartMenu;
+        public bool CreateDesktop;
         public string StartMenuDir;           // production: real Start Menu; selftest: isolated dir
         public string DesktopDir;             // production: real Desktop;     selftest: isolated dir
         public IClientController ClientController; // null -> RealClientController
@@ -441,6 +439,33 @@ namespace FjordSetup
 
     public static class InstallEngine
     {
+        private const int SHCNE_ASSOCCHANGED = 0x08000000;
+        private const uint SHCNF_IDLIST = 0;
+
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+        private static void EnsureShortcut(InstallOutcome outcome, string folder, string target, string dir)
+        {
+            if (string.IsNullOrEmpty(folder)) return;
+            string path = Path.Combine(folder, "Fjord VPN.lnk");
+            try
+            {
+                if (File.Exists(path))
+                {
+                    if (!string.Equals(ShortcutMaker.ReadTargetPath(path), target, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException(L.T("Имя занято другим ярлыком.", "Another shortcut already uses this name."));
+                    return;
+                }
+                Directory.CreateDirectory(folder);
+                outcome.Shortcuts.Add(ShortcutMaker.Create(path, target, dir));
+            }
+            catch (Exception ex)
+            {
+                outcome.Shortcuts.Add(new ShortcutResult { Path = path, Error = ex.Message });
+            }
+        }
+
         public const string ClientExeName = "fjord-vpn.exe";
         public const string UninstallerExeName = "uninstall.exe";
         public const long SpaceMarginBytes = 16L * 1024 * 1024;
@@ -873,22 +898,8 @@ namespace FjordSetup
                     store.SetDword("NoRepair", 1);
                     outcome.InstallId = installId;
 
-                    // 9. Shortcuts - FIRST INSTALL ONLY; never touched on re-run, repair or update!
-                    if (opts.FirstInstall)
-                    {
-                        if (opts.CreateStartMenu && !string.IsNullOrEmpty(opts.StartMenuDir))
-                        {
-                            string lnk = Path.Combine(opts.StartMenuDir, "Fjord VPN.lnk");
-                            Directory.CreateDirectory(opts.StartMenuDir);
-                            outcome.Shortcuts.Add(ShortcutMaker.Create(lnk, clientExePath, dir));
-                        }
-                        if (opts.CreateDesktop && !string.IsNullOrEmpty(opts.DesktopDir))
-                        {
-                            string lnk = Path.Combine(opts.DesktopDir, "Fjord VPN.lnk");
-                            Directory.CreateDirectory(opts.DesktopDir);
-                            outcome.Shortcuts.Add(ShortcutMaker.Create(lnk, clientExePath, dir));
-                        }
-                    }
+                    if (opts.CreateStartMenu) EnsureShortcut(outcome, opts.StartMenuDir, clientExePath, dir);
+                    if (opts.CreateDesktop) EnsureShortcut(outcome, opts.DesktopDir, clientExePath, dir);
                 }
                 catch (Exception)
                 {
@@ -919,6 +930,9 @@ namespace FjordSetup
                 CleanupDir(stagingDir);
                 stagingDir = null;
 
+                // Skip Explorer notifications for the isolated self-test store.
+                if (store is RegistryStore)
+                    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
                 outcome.Success = true;
                 return outcome;
             }

@@ -2,6 +2,13 @@
 
 All notable changes to Fjord VPN are documented in this file.
 
+## [0.5.0-rc.4] - 2026
+
+### Fixed
+- Fjord can start an update while running as administrator. Windows Explorer launches the updater and the new client with standard user rights. Restart as administrator to use TUN again.
+- Repair and update can recreate missing Start menu and desktop shortcuts on request. Existing shortcuts are preserved.
+- Setup and the in-app updater notify Windows Explorer to refresh the application icon.
+
 ## [0.5.0-rc.3] - 2026
 
 ### Fixed

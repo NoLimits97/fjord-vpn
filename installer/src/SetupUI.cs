@@ -383,7 +383,8 @@ namespace FjordSetup
         private Panel _installedPanel;
         private Label _installedTitleLabel;
         private Label _installedInfoLabel;
-        private Label _installedHintLabel;
+        private CheckBox _repairStartChk;
+        private CheckBox _repairDesktopChk;
         private Button _repairBtn;
         private Button _uninstallBtn;
 
@@ -554,13 +555,13 @@ namespace FjordSetup
             _installedInfoLabel.AutoEllipsis = true;
             _installedInfoLabel.ForeColor = _theme.Text;
 
-            _installedHintLabel = new Label();
-            _installedHintLabel.Location = new Point(0, 108);
-            _installedHintLabel.Size = new Size(512, 44);
-            _installedHintLabel.ForeColor = _theme.MutedText;
-            _installedHintLabel.Text = L.T(
-                "Обновление и восстановление сохраняют папку, профили и настройки\r\nи никогда не затрагивают ярлыки.",
-                "Update and repair preserve your folder, profiles and settings,\r\nand never modify shortcuts.");
+            // Both are opt-in so a routine update respects moved or deleted shortcuts.
+            _repairStartChk = new CheckBox {
+                Text = _startChk.Text, Location = new Point(2, 102), AutoSize = true, ForeColor = _theme.Text
+            };
+            _repairDesktopChk = new CheckBox {
+                Text = _desktopChk.Text, Location = new Point(2, 128), AutoSize = true, ForeColor = _theme.Text
+            };
 
             _repairBtn = new Button();
             _repairBtn.Text = L.T("Восстановить / обновить", "Repair / update");
@@ -579,7 +580,8 @@ namespace FjordSetup
 
             _installedPanel.Controls.Add(_installedTitleLabel);
             _installedPanel.Controls.Add(_installedInfoLabel);
-            _installedPanel.Controls.Add(_installedHintLabel);
+            _installedPanel.Controls.Add(_repairStartChk);
+            _installedPanel.Controls.Add(_repairDesktopChk);
             _installedPanel.Controls.Add(_repairBtn);
             _installedPanel.Controls.Add(_uninstallBtn);
 
@@ -799,15 +801,7 @@ namespace FjordSetup
                 return;
             }
 
-            InstallOptions opts = new InstallOptions();
-            opts.InstallDir = dir;
-            opts.FirstInstall = true;
-            opts.CreateStartMenu = _startChk.Checked;
-            opts.CreateDesktop = _desktopChk.Checked;
-            opts.StartMenuDir = StartMenuProgramsDir();
-            opts.DesktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-
-            RunWork(opts);
+            RunInstall(dir, _startChk.Checked, _desktopChk.Checked);
         }
 
         private void RepairClick(object sender, EventArgs e)
@@ -824,14 +818,17 @@ namespace FjordSetup
                 return;
             }
 
+            RunInstall(dir, _repairStartChk.Checked, _repairDesktopChk.Checked);
+        }
+
+        private void RunInstall(string dir, bool startMenu, bool desktop)
+        {
             InstallOptions opts = new InstallOptions();
             opts.InstallDir = dir;
-            opts.FirstInstall = false; // CRITICAL: never touch shortcuts on repair/update
-            opts.CreateStartMenu = false;
-            opts.CreateDesktop = false;
-            opts.StartMenuDir = null;
-            opts.DesktopDir = null;
-
+            opts.CreateStartMenu = startMenu;
+            opts.CreateDesktop = desktop;
+            opts.StartMenuDir = StartMenuProgramsDir();
+            opts.DesktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             RunWork(opts);
         }
 
@@ -967,6 +964,8 @@ namespace FjordSetup
         private void SetBusy(bool busy)
         {
             _installBtn.Enabled = !busy;
+            _startChk.Enabled = _desktopChk.Enabled = !busy;
+            _repairStartChk.Enabled = _repairDesktopChk.Enabled = !busy;
             _browseBtn.Enabled = !busy;
             _dirBox.ReadOnly = busy;
             _repairBtn.Enabled = !busy;
@@ -1453,7 +1452,6 @@ namespace FjordSetup
 
                 InstallOptions o1 = new InstallOptions();
                 o1.InstallDir = installDir;
-                o1.FirstInstall = true;
                 o1.CreateStartMenu = true;
                 o1.CreateDesktop = false;
                 o1.StartMenuDir = startDir;
@@ -1504,7 +1502,6 @@ namespace FjordSetup
 
                 InstallOptions o2 = new InstallOptions();
                 o2.InstallDir = installDir;
-                o2.FirstInstall = false;
                 o2.ClientController = idleClient;
                 o2.ConfirmForeignFiles = delegate(int n) { return true; };
                 o2.ConfirmCloseClient = delegate() { return true; };
@@ -1547,7 +1544,6 @@ namespace FjordSetup
                 InstallOptions oVerA = new InstallOptions();
                 oVerA.InstallDir = dirB;
                 oVerA.DisplayVersionOverride = "0.5.0-rc.1";
-                oVerA.FirstInstall = true;
                 oVerA.CreateStartMenu = false;
                 oVerA.CreateDesktop = true; // Desktop shortcut enabled!
                 oVerA.StartMenuDir = startB;
@@ -1577,7 +1573,8 @@ namespace FjordSetup
                 // Now run Setup update to Version B (0.5.0-rc.2)
                 InstallOptions oVerB = new InstallOptions();
                 oVerB.InstallDir = dirB;
-                oVerB.FirstInstall = false;
+                oVerB.DesktopDir = deskB;
+                oVerB.StartMenuDir = startB;
                 oVerB.ClientController = idleClient;
                 InstallOutcome rVerB = InstallEngine.Install(storeB, oVerB);
                 failures += Check("T3b update A -> B success", rVerB.Success, rVerB.Error);
@@ -1601,13 +1598,34 @@ namespace FjordSetup
                     && string.Equals(PayloadExtractor.Sha256OfFile(resolvedTarget), expectedClientHash, StringComparison.OrdinalIgnoreCase),
                     "target did not update to Version B");
 
-                // T3c: delete shortcut and update twice -> never comes back
+                // T3c: keep deleted shortcuts absent until explicitly selected.
                 File.Delete(movedDeskLnk);
                 InstallOutcome r3c1 = InstallEngine.Install(storeB, oVerB);
-                InstallOutcome r3c2 = InstallEngine.Install(storeB, oVerB);
-                failures += Check("T3c deleted shortcut + 2 updates succeed without recreating .lnk",
-                    r3c1.Success && r3c2.Success && CountLnk(deskB) == 0 && CountLnk(startB) == 0 && CountLnk(customFolder) == 0,
+                failures += Check("T3c unchecked repair leaves deleted shortcut absent",
+                    r3c1.Success && CountLnk(deskB) == 0 && CountLnk(startB) == 0 && CountLnk(customFolder) == 0,
                     "shortcut recreated");
+                oVerB.CreateDesktop = true;
+                InstallOutcome r3c2 = InstallEngine.Install(storeB, oVerB);
+                failures += Check("T3c checked repair restores only Desktop",
+                    r3c2.Success && CountLnk(deskB) == 1 && CountLnk(startB) == 0
+                    && string.Equals(ShortcutMaker.ReadTargetPath(origDeskLnk), clientPathB, StringComparison.OrdinalIgnoreCase),
+                    "missing or incorrect Desktop shortcut");
+                File.SetLastWriteTimeUtc(origDeskLnk, fixedLnkTime);
+                oVerB.CreateStartMenu = true;
+                InstallOutcome r3c3 = InstallEngine.Install(storeB, oVerB);
+                failures += Check("T3c checked repair adds Start and preserves existing Desktop",
+                    r3c3.Success && CountLnk(startB) == 1 && CountLnk(deskB) == 1
+                    && File.GetLastWriteTimeUtc(origDeskLnk) == fixedLnkTime
+                    && string.Equals(ShortcutMaker.ReadTargetPath(Path.Combine(startB, "Fjord VPN.lnk")), clientPathB, StringComparison.OrdinalIgnoreCase),
+                    "missing Start or modified Desktop shortcut");
+                File.Delete(origDeskLnk);
+                ShortcutResult other = ShortcutMaker.Create(origDeskLnk, Path.Combine(dirB, InstallEngine.UninstallerExeName), dirB);
+                string otherHash = PayloadExtractor.Sha256OfFile(origDeskLnk);
+                InstallOutcome conflict = InstallEngine.Install(storeB, oVerB);
+                failures += Check("T3c conflicting shortcut stays intact and produces a warning",
+                    other.Created && conflict.Success && conflict.Shortcuts.Count == 1
+                    && !conflict.Shortcuts[0].Created && !string.IsNullOrEmpty(conflict.Shortcuts[0].Error)
+                    && PayloadExtractor.Sha256OfFile(origDeskLnk) == otherHash, "conflict not handled");
 
                 // T3d: fresh install with BOTH checkboxes OFF -> zero shortcuts
                 string dirNoLnk = Path.Combine(root, "install_nolnk");
@@ -1618,7 +1636,6 @@ namespace FjordSetup
                 IInstallStore storeNoLnk = new FileStore(Path.Combine(root, "t3d_store.ini"));
                 InstallOptions oNoLnk = new InstallOptions();
                 oNoLnk.InstallDir = dirNoLnk;
-                oNoLnk.FirstInstall = true;
                 oNoLnk.CreateStartMenu = false;
                 oNoLnk.CreateDesktop = false;
                 oNoLnk.StartMenuDir = startNoLnk;
@@ -1644,7 +1661,6 @@ namespace FjordSetup
 
                 InstallOptions oCancel = new InstallOptions();
                 oCancel.InstallDir = existingForeignDir;
-                oCancel.FirstInstall = true;
                 oCancel.ClientController = idleClient;
                 oCancel.ConfirmForeignFiles = delegate(int n) { return false; }; // user clicks No!
                 IInstallStore cancelStore = new FileStore(Path.Combine(root, "cancel_store.ini"));
@@ -1658,7 +1674,6 @@ namespace FjordSetup
                 activeDecline.SimulatedRunning = true;
                 InstallOptions oRunDecline = new InstallOptions();
                 oRunDecline.InstallDir = neverDir1;
-                oRunDecline.FirstInstall = true;
                 oRunDecline.ClientController = activeDecline;
                 oRunDecline.ConfirmCloseClient = delegate() { return false; };
                 InstallOutcome rRunDecline = InstallEngine.Install(cancelStore, oRunDecline);
@@ -1672,7 +1687,6 @@ namespace FjordSetup
                 elevatedRefuse.AllowClose = false;
                 InstallOptions oElev = new InstallOptions();
                 oElev.InstallDir = neverDir2;
-                oElev.FirstInstall = true;
                 oElev.ClientController = elevatedRefuse;
                 oElev.ConfirmCloseClient = delegate() { return true; };
                 InstallOutcome rElev = InstallEngine.Install(cancelStore, oElev);
@@ -1741,7 +1755,6 @@ namespace FjordSetup
                 IInstallStore cyrStore = new FileStore(cyrStorePath);
                 InstallOptions oCyr = new InstallOptions();
                 oCyr.InstallDir = cyrDir;
-                oCyr.FirstInstall = true;
                 oCyr.CreateStartMenu = true;
                 oCyr.CreateDesktop = false;
                 oCyr.StartMenuDir = cyrStart;

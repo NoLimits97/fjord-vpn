@@ -14,7 +14,7 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> **Preview · 0.5.0-rc.3**
+> **Preview · 0.5.0-rc.4**
 > Both bundled routing cores (`Mihomo` and `clash-rs`) are verified on local routes. External traffic routing in TUN mode with a live subscription and the full GitHub self-update cycle are undergoing final verification.
 >
 > **Bring your own subscription:** Fjord VPN is a desktop client only and does not provide, bundle, or sell VPN servers.
@@ -32,12 +32,18 @@ Fjord VPN is a lightweight Windows desktop VPN client written in Rust and [Slint
 
 ## Get started
 
-Because `0.5.0-rc.3` is currently a preview release, build from source following [docs/BUILD.md](docs/BUILD.md) and place the external core binaries (`cores/mihomo.exe`, `cores/clash-rs.exe`, `cores/wintun.dll`, and `wintun.dll`) alongside `fjord-vpn.exe`.
+To build the preview from source, follow [docs/BUILD.md](docs/BUILD.md) and place the external core binaries (`cores/mihomo.exe`, `cores/clash-rs.exe`, `cores/wintun.dll`, and `wintun.dll`) alongside `fjord-vpn.exe`.
 
 1. Launch `fjord-vpn.exe` (or use `Start_Fjord_VPN.cmd` / `Start_Fjord_VPN_Admin.cmd` for TUN mode).
 2. Open **Profiles**, paste your own subscription URL (Clash YAML or link list), and click **Import**.
 3. Open **Servers**, run a latency check, and pick a server manually or via **Auto-select**.
 4. On **Home**, choose your interception mode (Local Proxy, System Proxy, or TUN) and connect.
+
+### Updates and shortcuts
+
+Starting with rc.4, you can initiate an update while running as administrator. The client restarts with standard user rights. Restart as administrator in Settings to use TUN again. If Explorer is unavailable or your user account cannot write to the installation directory, use Setup.
+
+To restore a missing Start menu or desktop shortcut, run Setup again, select the desired shortcuts and choose repair or update. Both boxes start unchecked on this screen. Existing shortcuts are preserved.
 
 ### Routing modes
 

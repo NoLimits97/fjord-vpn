@@ -1460,6 +1460,14 @@ fn now_hms() -> String {
 
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
+    if let Some(request) = std::env::args_os().nth(1).and_then(|arg| {
+        arg.to_str()?
+            .strip_prefix("--fjord-update=")
+            .map(str::to_owned)
+    }) {
+        return updater::run_update_helper(&request).map_err(Into::into);
+    }
+    #[cfg(windows)]
     if !sysinfo::wait_for_previous_instance() {
         return Err("Не удалось дождаться завершения предыдущего экземпляра Fjord".into());
     }
