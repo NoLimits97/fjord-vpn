@@ -4,7 +4,7 @@ import {
     IconHome, IconStar, IconServer, IconProfile, IconRules,
     IconTest, IconPulse, IconSettings, IconGrid, IconCheck,
     IconList, IconDown, IconUp, IconChevronDown,
-    IconSun, IconMoon, IconRefresh
+    IconSun, IconMoon, IconRefresh, IconOrbitDots
 } from "icons.slint";
 import {
     ServerItem, ServerGridRow, ProtoChipItem, ProfileItem, AppRuleItem, ProcessItem,
@@ -176,6 +176,8 @@ export component AppWindow inherits Window {
     in property <string> hero-flag: "fi";
     in property <string> hero-subtitle: "";
     in property <string> hero-error: "";
+    in property <string> hero-server-id: "";
+    in property <bool> hero-favorite: false;
     in-out property <int> route-mode: 0; // 0=Rule, 1=Global, 2=Direct
 
     // Подписка (для карточки на Главной)
@@ -231,11 +233,13 @@ export component AppWindow inherits Window {
     in-out property <string> import-url: "";
     in property <bool> import-busy: false;
 
-    in property <string> app-version: "v0.5.0-rc.6";
+    in property <string> app-version: "v0.6.0";
     in-out property <string> github-repo: "NoLimits97/fjord-vpn";
     in-out property <bool> auto-check-updates: true;
     in-out property <bool> include-beta-updates: false;
     in property <bool> update-busy: false;
+    in property <bool> update-checking: false;
+    in property <bool> update-checked-ok: false;
     in property <string> update-status: "";
     in property <bool> update-available: false;
     in property <bool> rules-pending: false;
@@ -584,10 +588,13 @@ export component AppWindow inherits Window {
                         subtitle: root.hero-subtitle;
                         error-text: root.hero-error;
                         route-mode: root.route-mode;
+                        has-server: root.hero-server-id != "";
+                        favorite: root.hero-favorite;
                         compact: root.narrow-layout || root.current-page != 0;
                         show-mascot: root.width >= 880px * root.ui-scale-pct / 100;
                         toggle-power => { root.toggle-power(); }
                         set-route-mode(m) => { root.set-route-mode(m); }
+                        toggle-favorite => { if root.hero-server-id != "" { root.toggle-favorite(root.hero-server-id); } }
                     }
 
                     // ==================== СТРАНИЦА 0: ГЛАВНАЯ ====================
@@ -930,10 +937,14 @@ export component AppWindow inherits Window {
                                         clip: true;
                                         background: qs-ta.has-hover ? Theme.panel-hover : Theme.bg;
                                         border-width: 1px;
-                                        border-color: root.site-checks[i].ok ? Theme.accent : (root.site-checks[i].warning ? Theme.gold : (root.site-checks[i].failed ? Theme.danger : Theme.line));
+                                        border-color: (root.site-checks[i].ok || root.site-checks[i].checking) ? Theme.accent : (root.site-checks[i].warning ? Theme.gold : (root.site-checks[i].failed ? Theme.danger : Theme.line));
                                         HorizontalLayout {
-                                            padding-left: 14px; padding-right: 14px; spacing: 10px;
+                                            padding-left: 14px; padding-right: 14px; spacing: 8px;
                                             Text { text: root.site-checks[i].name; font-size: Theme.fs-base; font-weight: 700; color: Theme.ink; horizontal-stretch: 1; min-width: 0px; vertical-alignment: center; overflow: elide; }
+                                            if root.site-checks[i].checking: VerticalLayout {
+                                                alignment: center;
+                                                IconOrbitDots { active: true; color: Theme.accent; }
+                                            }
                                             Text {
                                                 text: root.site-checks[i].status; overflow: elide; min-width: 0px;
                                                 font-size: Theme.fs-sm; font-weight: 700;
@@ -1571,23 +1582,27 @@ export component AppWindow inherits Window {
                                     border-radius: 15px;
                                     background: tc-ta.has-hover ? Theme.panel-hover : Theme.panel;
                                     border-width: 1px;
-                                    border-color: root.site-checks[idx].ok ? Theme.accent : (root.site-checks[idx].warning ? Theme.gold : (root.site-checks[idx].failed ? Theme.danger : Theme.line));
+                                    border-color: (root.site-checks[idx].ok || root.site-checks[idx].checking) ? Theme.accent : (root.site-checks[idx].warning ? Theme.gold : (root.site-checks[idx].failed ? Theme.danger : Theme.line));
                                     VerticalLayout {
                                         padding: 12px; spacing: 6px; alignment: space-between;
                                         HorizontalLayout {
                                             alignment: space-between; spacing: 6px;
                                             Text { text: root.site-checks[idx].name; font-size: Theme.fs-card; font-weight: 700; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
-                                            IconRefresh { color: Theme.mute; }
+                                            IconRefresh { color: root.site-checks[idx].checking ? Theme.accent : Theme.mute; }
                                         }
                                         Rectangle {
                                             height: 30px; border-radius: 8px; clip: true;
                                             background: root.site-checks[idx].ok ? Theme.tint : Theme.bg;
                                             HorizontalLayout {
-                                                padding-left: 10px; padding-right: 10px;
+                                                padding-left: 10px; padding-right: 10px; spacing: 7px;
+                                                if root.site-checks[idx].checking: VerticalLayout {
+                                                    alignment: center;
+                                                    IconOrbitDots { active: true; color: Theme.accent; }
+                                                }
                                                 Text {
                                                     text: root.site-checks[idx].status; overflow: elide; min-width: 0px;
                                                     font-size: Theme.fs-sm; font-weight: 700;
-                                                    color: root.site-checks[idx].ok ? Theme.good : (root.site-checks[idx].warning ? Theme.gold : (root.site-checks[idx].failed ? Theme.danger : Theme.mute));
+                                                    color: root.site-checks[idx].ok ? Theme.good : (root.site-checks[idx].warning ? Theme.gold : (root.site-checks[idx].failed ? Theme.danger : (root.site-checks[idx].checking ? Theme.accent : Theme.mute)));
                                                     vertical-alignment: center;
                                                 }
                                             }
@@ -1799,14 +1814,21 @@ export component AppWindow inherits Window {
                                             spacing: 8px;
                                             horizontal-stretch: 1;
                                             PrimaryButton {
-                                                label: root.update-busy ? "…" : (Theme.en ? "Check" : "Проверить");
-                                                show-download: true;
+                                                label: root.update-checking ? "…" : (Theme.en ? "Check" : "Проверить");
+                                                show-update-check: true;
+                                                update-busy: root.update-checking;
+                                                update-checked: !root.update-checking && root.update-checked-ok;
                                                 disabled: root.update-busy;
                                                 clicked => { root.check-github-updates(); }
                                             }
                                             OutlineButton { label: Theme.en ? "Open release" : "Открыть релиз"; disabled: root.update-busy; clicked => { root.open-release-url(); } }
                                         }
-                                        if root.update-available: PrimaryButton { label: Theme.en ? "Download and run Setup" : "Скачать и запустить установщик"; disabled: root.update-busy; clicked => { root.install-update(); } }
+                                        if root.update-available: PrimaryButton {
+                                            label: (root.update-busy && !root.update-checking) ? (Theme.en ? "Downloading…" : "Загрузка…") : (Theme.en ? "Download and run Setup" : "Скачать и запустить установщик");
+                                            show-download: true;
+                                            disabled: root.update-busy;
+                                            clicked => { root.install-update(); }
+                                        }
                                         Rectangle {
                                             min-height: Theme.row-h; border-radius: 11px; background: Theme.bg; border-width: 1px; border-color: Theme.line;
                                             HorizontalLayout {
@@ -2149,15 +2171,23 @@ export component AppWindow inherits Window {
                                         spacing: 8px;
                                         Text { text: "github.com/" + root.github-repo; font-size: Theme.fs-xs; font-family: "Consolas"; color: Theme.mute; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; }
                                         PrimaryButton {
-                                            label: root.update-busy ? "…" : (Theme.en ? "Check" : "Проверить");
-                                            show-download: true;
+                                            label: root.update-checking ? "…" : (Theme.en ? "Check" : "Проверить");
+                                            show-update-check: true;
+                                            update-busy: root.update-checking;
+                                            update-checked: !root.update-checking && root.update-checked-ok;
                                             compact: true;
                                             disabled: root.update-busy;
                                             clicked => { root.check-github-updates(); }
                                         }
                                         OutlineButton { label: Theme.en ? "Open release" : "Открыть релиз"; compact: true; disabled: root.update-busy; clicked => { root.open-release-url(); } }
                                     }
-                                    if root.update-available: PrimaryButton { label: Theme.en ? "Download and run Setup" : "Скачать и запустить установщик"; compact: true; disabled: root.update-busy; clicked => { root.install-update(); } }
+                                    if root.update-available: PrimaryButton {
+                                        label: (root.update-busy && !root.update-checking) ? (Theme.en ? "Downloading…" : "Загрузка…") : (Theme.en ? "Download and run Setup" : "Скачать и запустить установщик");
+                                        show-download: true;
+                                        compact: true;
+                                        disabled: root.update-busy;
+                                        clicked => { root.install-update(); }
+                                    }
                                     Rectangle {
                                         min-height: Theme.row-h; border-radius: 10px; background: Theme.bg; border-width: 1px; border-color: Theme.line;
                                         HorizontalLayout {

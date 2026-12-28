@@ -35,7 +35,45 @@ fn embed_windows_icon() {
         .to_string_lossy()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
-    if fs::write(&rc_file, format!("IDI_FJORD ICON \"{ico_text}\"\n")).is_err() {
+    let version = env!("CARGO_PKG_VERSION");
+    let revision = env!("CARGO_PKG_VERSION_PRE")
+        .strip_prefix("rc.")
+        .and_then(|n| n.parse::<u16>().ok())
+        .unwrap_or(0);
+    let numeric = format!(
+        "{},{},{},{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+        revision
+    );
+    let resources = format!(
+        r#"IDI_FJORD ICON "{ico_text}"
+1 VERSIONINFO
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Fjord VPN\0"
+            VALUE "FileVersion", "{version}\0"
+            VALUE "OriginalFilename", "fjord-vpn.exe\0"
+            VALUE "ProductName", "Fjord VPN\0"
+            VALUE "ProductVersion", "{version}\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"#
+    );
+    if fs::write(&rc_file, resources).is_err() {
         println!("cargo:warning=Не удалось записать Windows resource script");
         return;
     }

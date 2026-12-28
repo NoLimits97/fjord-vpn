@@ -106,12 +106,51 @@ export component IconList inherits Path {
     commands: "M4 5h16M4 12h16M4 19h16";
 }
 
-export component IconSignal inherits Path {
+export component IconSignal {
     in property <color> color: white;
-    width: 16px; height: 16px;
-    viewbox-width: 24; viewbox-height: 24;
-    stroke: color; stroke-width: 2px; stroke-line-cap: round; stroke-line-join: round;
-    commands: "M4 19v-3m5 3v-7m5 7V8m5 11V4";
+    in property <bool> busy: false;
+    width: 16px;
+    height: 16px;
+
+    if !busy: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.color;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M4 19v-3m5 3v-7m5 7V8m5 11V4";
+    }
+
+    // Волна по столбикам слева направо (активна только пока busy == true)
+    if busy: Rectangle {
+        width: 100%;
+        height: 100%;
+        private property <angle> phase: 360deg * (animation-tick() / 1050ms);
+
+        Rectangle {
+            x: 2px; y: 10.5px; width: 2px; height: 3px; border-radius: 1px;
+            background: root.color;
+            opacity: 0.22 + 0.78 * (0.5 + 0.5 * Math.sin(parent.phase));
+        }
+        Rectangle {
+            x: 5.3px; y: 8px; width: 2px; height: 5.5px; border-radius: 1px;
+            background: root.color;
+            opacity: 0.22 + 0.78 * (0.5 + 0.5 * Math.sin(parent.phase - 55deg));
+        }
+        Rectangle {
+            x: 8.6px; y: 5.5px; width: 2px; height: 8px; border-radius: 1px;
+            background: root.color;
+            opacity: 0.22 + 0.78 * (0.5 + 0.5 * Math.sin(parent.phase - 110deg));
+        }
+        Rectangle {
+            x: 11.9px; y: 2.5px; width: 2px; height: 11px; border-radius: 1px;
+            background: root.color;
+            opacity: 0.22 + 0.78 * (0.5 + 0.5 * Math.sin(parent.phase - 165deg));
+        }
+    }
 }
 
 export component IconCheck inherits Path {
@@ -183,8 +222,8 @@ export component IconTray inherits Path {
     width: 17px; height: 17px;
     viewbox-width: 24; viewbox-height: 24;
     stroke: color; stroke-width: 1.9px; stroke-line-cap: round; stroke-line-join: round;
-    // Окно с диагональной стрелкой в правый нижний угол (свернуть в трей)
-    commands: "M3 5h18v14H3Z M14 14h5v3h-5Z M7 8l5 5 m0-4v4H8";
+    // Диагональная стрелка в правый угол панели задач (свернуть в трей)
+    commands: "M4 20h16 M7 6l9 9 M16 9v6h-6";
 }
 
 export component IconRefresh inherits Path {
@@ -217,4 +256,99 @@ export component IconDownload inherits Path {
     viewbox-width: 24; viewbox-height: 24;
     stroke: color; stroke-width: 1.9px; stroke-line-cap: round; stroke-line-join: round;
     commands: "M12 3v12m-5-5 5 5 5-5M4 20h16";
+}
+
+// Иконка проверки обновлений:
+// - до проверки: чистая лупа
+// - в процессе (busy): лупа мягко ходит по кругу (animation-tick активен ТОЛЬКО пока busy == true)
+// - после проверки (checked): лупа с галочкой внутри
+export component IconUpdateCheck {
+    in property <color> color: white;
+    in property <bool> busy: false;
+    in property <bool> checked: false;
+    width: 20px;
+    height: 20px;
+
+    if busy: Path {
+        width: 16px;
+        height: 16px;
+        x: 2px + 1.8px * Math.cos(360deg * (animation-tick() / 1100ms));
+        y: 2px + 1.8px * Math.sin(360deg * (animation-tick() / 1100ms));
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.color;
+        stroke-width: 1.9px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M20 20l-4.2-4.2 M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z";
+    }
+
+    if !busy && !checked: Path {
+        width: 17px;
+        height: 17px;
+        x: 1.5px;
+        y: 1.5px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.color;
+        stroke-width: 1.9px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M20 20l-4.2-4.2 M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z";
+    }
+
+    if !busy && checked: Path {
+        width: 17px;
+        height: 17px;
+        x: 1.5px;
+        y: 1.5px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.color;
+        stroke-width: 1.9px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M20 20l-4.2-4.2 M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z M8 10.5l1.8 1.8 3.4-3.4";
+    }
+}
+
+// Орбита из 3 точек для индикации проверки сайтов (animation-tick активен только при active == true)
+export component IconOrbitDots {
+    in property <color> color: white;
+    in property <bool> active: false;
+    width: 16px;
+    height: 16px;
+
+    if active: Rectangle {
+        width: 100%;
+        height: 100%;
+        private property <angle> angle: 360deg * (animation-tick() / 950ms);
+
+        Rectangle {
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: root.color;
+            x: 6px + 4.8px * Math.cos(parent.angle);
+            y: 6px + 4.8px * Math.sin(parent.angle);
+        }
+        Rectangle {
+            width: 3.2px;
+            height: 3.2px;
+            border-radius: 1.6px;
+            background: root.color;
+            opacity: 0.55;
+            x: 6.4px + 4.8px * Math.cos(parent.angle - 120deg);
+            y: 6.4px + 4.8px * Math.sin(parent.angle - 120deg);
+        }
+        Rectangle {
+            width: 2.4px;
+            height: 2.4px;
+            border-radius: 1.2px;
+            background: root.color;
+            opacity: 0.28;
+            x: 6.8px + 4.8px * Math.cos(parent.angle - 240deg);
+            y: 6.8px + 4.8px * Math.sin(parent.angle - 240deg);
+        }
+    }
 }

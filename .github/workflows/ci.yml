@@ -50,21 +50,20 @@ jobs:
           if ((Get-FileHash $base -Algorithm SHA256).Hash -ne 'd3fe8516f5c76a25af611e03a8dcbe491bcd692d27b5c349bd5357fa7fc5c6df') {
             throw 'Unexpected base installer SHA-256'
           }
-          $dir = Join-Path $env:GITHUB_WORKSPACE 'installer\payload'
+          $dir = Join-Path $env:RUNNER_TEMP 'fjord-payload'
           $proc = Start-Process -FilePath $base -ArgumentList @('--extract', ('"' + $dir + '"')) -WindowStyle Hidden -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw 'Base payload extraction failed' }
-          Copy-Item -LiteralPath 'target\release\fjord-vpn.exe' -Destination $dir -Force
 
       - name: Build and verify Windows Setup
         if: github.event_name == 'push'
         id: setup
         shell: powershell
         run: |
-          & .\installer\build.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'Setup build failed' }
-          $version = (Get-Item 'installer\dist\Fjord-Setup-x64.exe').VersionInfo.ProductVersion
           $metadata = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
           $expected = ($metadata.packages | Where-Object name -eq 'fjord-gui').version
+          & .\installer\build.ps1 -PayloadDir "$env:RUNNER_TEMP\fjord-payload" -ClientExe "$env:GITHUB_WORKSPACE\target\release\fjord-vpn.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Setup build failed' }
+          $version = (Get-Item "builds\$expected\Fjord-Setup-x64.exe").VersionInfo.ProductVersion
           if (!$expected -or $version -ne $expected) { throw "Setup version $version does not match $expected" }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
@@ -73,7 +72,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Fjord-Setup-x64-${{ steps.setup.outputs.version }}
-          path: installer/dist/Fjord-Setup-x64.exe
+          path: builds/${{ steps.setup.outputs.version }}/Fjord-Setup-x64.exe
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

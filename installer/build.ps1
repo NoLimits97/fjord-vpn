@@ -1,4 +1,4 @@
-# Fjord VPN - reproducible local build of dist\Fjord-Setup-x64.exe
+# Fjord VPN - publish the client and Setup together in builds\<version>.
 #
 # Pipeline:
 #   1. Verify input file hashes against INPUTS.csv (read-only payload/ and assets/).
@@ -26,7 +26,8 @@ param(
     [string]$PayloadDir,
     [string]$SvgPath,
     [string]$InputsCsv,
-    [switch]$Quick
+    [switch]$Quick,
+    [string]$ClientExe
 )
 
 Set-StrictMode -Version Latest
@@ -36,8 +37,9 @@ $Root          = $PSScriptRoot
 if (!$PayloadDir) { $PayloadDir = Join-Path $Root 'payload' }
 if (!$SvgPath) { $SvgPath = Join-Path $Root '..\crates\fjord-gui\assets\fjord.svg' }
 if (!$Quick -and !$PSBoundParameters.ContainsKey('InputsCsv')) { $InputsCsv = Join-Path $Root 'INPUTS.csv' }
-$OutputRoot    = if ($Quick) { Join-Path (Split-Path -Parent $Root) 'target\quick' } else { $Root }
-$BuildDir      = Join-Path $OutputRoot 'build'
+$Project       = Split-Path -Parent $Root
+$WorkRoot      = Join-Path $Project 'target'
+$BuildDir      = Join-Path $WorkRoot ('setup-' + [guid]::NewGuid().ToString('N'))
 $Staging       = Join-Path $BuildDir 'staging'
 $CabPath       = Join-Path $BuildDir 'payload.cab'
 $DdfPath       = Join-Path $BuildDir 'payload.ddf'
@@ -51,7 +53,7 @@ $UninstExe     = Join-Path $BuildDir 'uninstall.exe'
 # Deliberately includes a space to exercise argument quoting on every build
 $VerifyDir     = Join-Path $BuildDir 'verify space check'
 $SelfTestDir   = Join-Path $BuildDir 'selftest'
-$DistDir       = Join-Path $OutputRoot 'dist'
+$DistDir       = Join-Path $BuildDir 'dist'
 $ExePath       = Join-Path $DistDir 'Fjord-Setup-x64.exe'
 
 $SrcCore       = Join-Path $Root 'src\SetupCore.cs'
@@ -62,7 +64,48 @@ $CscPath       = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc
 $MakeCabPath   = Join-Path $env:WINDIR 'System32\makecab.exe'
 
 function Write-Step([string]$Message) { Write-Host "== $Message" }
-function Fail([string]$Message) { Write-Host "FAIL: $Message" -ForegroundColor Red; exit 1 }
+function Fail([string]$Message) { throw $Message }
+
+function Get-PayloadFile([string]$Relative) {
+    if ($ClientExe) {
+        if ($Relative -eq 'fjord-vpn.exe') { return $ClientExe }
+        $local = Join-Path $Project $Relative
+        if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
+    }
+    return Join-Path $PayloadDir $Relative
+}
+
+function Publish-FjordBuild {
+    $out = Join-Path $Project "builds\$deliveryVersion"
+    $setupName = 'Fjord-Setup-x64.exe'
+    if ((Get-Item -LiteralPath $ExePath).VersionInfo.ProductVersion -ne $deliveryVersion) {
+        Fail 'Setup and client versions differ'
+    }
+    Move-Item -LiteralPath $ExePath -Destination $Staging
+    New-Item -ItemType Directory -Force -Path "$out\cores" | Out-Null
+    # Replace only the six managed files. Roll back if an executable is in use.
+    $done = @()
+    try {
+        foreach ($rel in ($requiredPayloadFiles + $setupName)) {
+            $src = Join-Path $Staging $rel
+            $dst = Join-Path $out $rel
+            $backup = Join-Path $BuildDir ("previous-" + $done.Count)
+            if ([IO.File]::Exists($dst)) {
+                [IO.File]::Replace($src, $dst, $backup)
+            } else {
+                [IO.File]::Move($src, $dst)
+            }
+            $done += @{ Path = $dst; Backup = $backup; Source = $src }
+        }
+    } catch {
+        foreach ($entry in $done) {
+            [IO.File]::Move($entry.Path, $entry.Source)
+            if ([IO.File]::Exists($entry.Backup)) { [IO.File]::Move($entry.Backup, $entry.Path) }
+        }
+        throw
+    }
+    Write-Host "Client and Setup: $out"
+}
 
 # Safely quotes a single Win32 command-line argument (handles spaces and trailing backslashes).
 function Format-Win32Arg([string]$Arg) {
@@ -126,7 +169,7 @@ if (-not (Test-Path -LiteralPath $MakeCabPath)) { Fail "makecab.exe not found at
 foreach ($f in @($SrcCore, $SrcInstall, $SrcUninst, $SrcUI, $IcoToolSrc, $SvgPath)) {
     if (-not (Test-Path -LiteralPath $f)) { Fail "source/asset file missing: $f" }
 }
-if (-not (Test-Path -LiteralPath $PayloadDir)) { Fail "payload directory missing: $PayloadDir" }
+if (!$ClientExe -and !(Test-Path -LiteralPath $PayloadDir)) { Fail "payload directory missing: $PayloadDir" }
 
 # --- 1. Verify input hashes -------------------------------------------------
 $requiredPayloadFiles = @(
@@ -146,7 +189,7 @@ if (-not [string]::IsNullOrWhiteSpace($InputsCsv) -and (Test-Path -LiteralPath $
         $rel = ($normRowPath -replace '\\', '/')
         if ($rel.StartsWith('payload/')) {
             $subRel = $rel.Substring('payload/'.Length)
-            $abs = Join-Path $PayloadDir ($subRel -replace '/', '\')
+            $abs = Get-PayloadFile $subRel
         } elseif ($rel -eq 'assets/fjord.svg') {
             $abs = $SvgPath
         } else {
@@ -164,9 +207,9 @@ if (-not [string]::IsNullOrWhiteSpace($InputsCsv) -and (Test-Path -LiteralPath $
     }
     if ($payloadExpected.Count -ne 5) { Fail "expected 5 payload files in INPUTS.csv, found $($payloadExpected.Count)" }
 } else {
-    Write-Step "1/8 compute input hashes directly from $PayloadDir (no INPUTS.csv)"
+    Write-Step "1/8 compute input hashes (no INPUTS.csv)"
     foreach ($relFile in $requiredPayloadFiles) {
-        $abs = Join-Path $PayloadDir ($relFile -replace '/', '\')
+        $abs = Get-PayloadFile $relFile
         if (-not (Test-Path -LiteralPath $abs)) { Fail "required payload file missing: $abs" }
         $actual = (Get-FileHash -LiteralPath $abs -Algorithm SHA256).Hash
         $key = ('payload/' + $relFile).ToLowerInvariant()
@@ -179,13 +222,17 @@ if (-not [string]::IsNullOrWhiteSpace($InputsCsv) -and (Test-Path -LiteralPath $
 
 # --- 2. Stage payload & extract delivery version ----------------------------
 Write-Step "2/8 stage payload & extract delivery version metadata"
-$deliveryVersion = Resolve-DeliveryVersion (Join-Path $PayloadDir 'fjord-vpn.exe')
+$deliveryVersion = Resolve-DeliveryVersion (Get-PayloadFile 'fjord-vpn.exe')
+if ($deliveryVersion -notmatch '^\d+\.\d+\.\d+(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$') {
+    Fail "Invalid delivery version: $deliveryVersion"
+}
 Write-Host ("PASS delivery version from payload\fjord-vpn.exe: {0}" -f $deliveryVersion)
 
-if (Test-Path -LiteralPath $BuildDir) { Remove-Item -LiteralPath $BuildDir -Recurse -Force }
+New-Item -ItemType Directory -Path $BuildDir | Out-Null
+try {
 New-Item -ItemType Directory -Path $Staging -Force | Out-Null
 foreach ($relFile in $requiredPayloadFiles) {
-    $srcFile = Join-Path $PayloadDir ($relFile -replace '/', '\')
+    $srcFile = Get-PayloadFile $relFile
     $dstFile = Join-Path $Staging ($relFile -replace '/', '\')
     $dstParent = Split-Path -Parent $dstFile
     if (-not (Test-Path -LiteralPath $dstParent)) { New-Item -ItemType Directory -Path $dstParent -Force | Out-Null }
@@ -218,6 +265,7 @@ $manifestLines = [System.Collections.Generic.List[string]]::new()
 foreach ($f in $ordered) {
     $rel = $f.FullName.Substring($Staging.Length + 1).Replace('\', '/')
     $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($h -ne $payloadExpected["payload/$rel"]) { Fail "Input changed: $rel" }
     $manifestLines.Add("$h  $rel")
 }
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -380,7 +428,8 @@ $cscVersion = (Get-Item -LiteralPath $CscPath).VersionInfo.FileVersion
 Write-Host ("PASS compiled: uninstall.exe ({0} bytes) + {1} (csc {2})" -f (Get-Item -LiteralPath $UninstExe).Length, $ExePath, $cscVersion)
 
 if ($Quick) {
-    Write-Host "Local Setup only (no release QA): $ExePath"
+    Write-Host "Local Setup only (no release QA)"
+    Publish-FjordBuild
     return
 }
 
@@ -426,12 +475,18 @@ Write-Host "PASS self-test: T1..T6 all passed"
 
 # --- 8. Result --------------------------------------------------------------
 Write-Step "8/8 result"
-$exeInfo = Get-Item -LiteralPath $ExePath
 $exeHash = (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash
-Write-Host ("EXE        : {0}" -f $exeInfo.FullName)
+Publish-FjordBuild
+$exeInfo = Get-Item -LiteralPath (Join-Path $Project "builds\$deliveryVersion\Fjord-Setup-x64.exe")
 Write-Host ("Version    : {0} (FileVersion {1})" -f $deliveryVersion, $exeInfo.VersionInfo.FileVersion)
 Write-Host ("EXE size   : {0} bytes ({1:N2} MB)" -f $exeInfo.Length, ($exeInfo.Length / 1MB))
 Write-Host ("EXE SHA256 : {0}" -f $exeHash.ToLowerInvariant())
 Write-Host ("Payload raw: {0} bytes -> LZX:21 CAB {1} bytes ({2:N1}% of raw)" -f $rawTotal, $cabBytes, (100.0 * $cabBytes / $rawTotal))
 Write-Host "BUILD OK"
-exit 0
+} finally {
+    $temp = Get-Item -LiteralPath $BuildDir
+    if ($temp.Parent.FullName -eq $WorkRoot -and $temp.Name -match '^setup-[0-9a-f]{32}$' -and
+        !($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $temp.FullName -Recurse -Force
+    }
+}

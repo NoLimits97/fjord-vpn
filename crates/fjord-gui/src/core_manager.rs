@@ -230,6 +230,10 @@ pub fn build_clash_runtime_yaml(
     let mut root = serde_yaml::Mapping::new();
     if mixed_port != 0 {
         root.insert("mixed-port".into(), (mixed_port as u64).into());
+        // Clash-rs can bind the mixed proxy to all interfaces despite allow-lan: false.
+        if mihomo_profile.is_none() {
+            root.insert("bind-address".into(), "127.0.0.1".into());
+        }
     }
     root.insert("allow-lan".into(), false.into());
     root.insert("mode".into(), clash_mode.into());
@@ -529,6 +533,8 @@ mod tests {
         assert!(yaml.contains("PROCESS-NAME,steam.exe,DIRECT"));
         assert!(yaml.contains("127.0.0.1:19091"));
         let disabled: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(disabled["bind-address"], "127.0.0.1");
+        assert_eq!(disabled["allow-lan"], false);
         assert!(disabled.get("tun").is_none());
 
         let profile = serde_yaml::from_str("dns:\n  nameserver: [https://1.1.1.1/dns-query]\n  listen: 0.0.0.0:5353\nrules:\n  - AND,((NETWORK,udp),(DST-PORT,443)),REJECT\n  - MATCH,DIRECT").unwrap();

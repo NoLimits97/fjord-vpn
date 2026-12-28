@@ -74,6 +74,7 @@ fn site_flags(proxy: &SiteResult, tun: Option<&SiteResult>) -> (bool, bool) {
 
 struct SiteStatus {
     warning: bool,
+    checking: bool,
     status: String,
     ok: bool,
     failed: bool,
@@ -378,6 +379,8 @@ struct Controller {
     all_processes: Vec<RunningProcess>,
     proc_filter: String,
     update_busy: bool,
+    update_downloading: bool,
+    update_checked_ok: bool,
     update_status: String,
     update_available: bool,
     update_url: String,
@@ -411,6 +414,7 @@ impl Controller {
                 },
                 ok: false,
                 warning: false,
+                checking: false,
                 failed: false,
             })
             .collect();
@@ -452,6 +456,8 @@ impl Controller {
             all_processes: Vec::new(),
             proc_filter: String::new(),
             update_busy: false,
+            update_downloading: false,
+            update_checked_ok: false,
             update_status: String::new(),
             update_available: false,
             update_url: "https://github.com/NoLimits97/fjord-vpn/releases".to_string(),
@@ -860,6 +866,7 @@ impl Controller {
             item.ok = false;
             item.failed = false;
             item.warning = false;
+            item.checking = false;
         }
     }
 
@@ -979,6 +986,8 @@ impl Controller {
         ui.set_auto_check_updates(self.state.settings.auto_check_updates);
         ui.set_include_beta_updates(self.state.settings.include_beta_updates);
         ui.set_update_busy(self.update_busy);
+        ui.set_update_checking(self.update_busy && !self.update_downloading);
+        ui.set_update_checked_ok(self.update_checked_ok);
         ui.set_update_status(SharedString::from(self.update_status.as_str()));
         ui.set_update_available(self.update_available);
 
@@ -1080,6 +1089,8 @@ impl Controller {
             let clean_hero_city = display_server_city(&active.city, &active.flag_code);
             ui.set_hero_city(SharedString::from(clean_hero_city.as_str()));
             ui.set_hero_flag(SharedString::from(active.flag_code.as_str()));
+            ui.set_hero_server_id(SharedString::from(active.id.as_str()));
+            ui.set_hero_favorite(active.favorite);
             let ms_part = self
                 .telemetry
                 .last_rtt_ms
@@ -1107,6 +1118,8 @@ impl Controller {
             );
             ui.set_hero_subtitle(SharedString::from(sub.as_str()));
         } else {
+            ui.set_hero_server_id(SharedString::new());
+            ui.set_hero_favorite(false);
             ui.set_hero_city(SharedString::from(if en {
                 "Add a subscription"
             } else {
@@ -1243,6 +1256,7 @@ impl Controller {
                 ok: st.ok,
                 failed: st.failed,
                 warning: st.warning,
+                checking: st.checking,
             })
             .collect();
         reconcile(&self.models.sites, site_models);
@@ -1870,11 +1884,13 @@ fn main() -> Result<(), slint::PlatformError> {
                                     };
                                     (st.ok, st.failed) = site_flags(&proxy, windows.as_ref());
                                     st.warning = !st.ok && !st.failed;
+                                    st.checking = false;
                                 }
                                 need_full = true;
                             }
                             UiEvent::SetupLaunched(result) => {
                                 c.update_busy = false;
+                                c.update_downloading = false;
                                 match result {
                                     Ok(()) => {
                                         let _ = backend.send(ServiceCmd::Shutdown);
@@ -1894,8 +1910,10 @@ fn main() -> Result<(), slint::PlatformError> {
                             }
                             UiEvent::UpdateChecked(res) => {
                                 c.update_busy = false;
+                                c.update_downloading = false;
                                 match res {
                                     Ok(info) => {
+                                        c.update_checked_ok = true;
                                         c.update_info = Some(info.clone());
                                         c.update_available = info.has_update;
                                         c.update_url = info.html_url;
@@ -1928,6 +1946,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                         c.push_log(log);
                                     }
                                     Err(err) => {
+                                        c.update_checked_ok = false;
                                         c.update_info = None;
                                         c.update_available = false;
                                         c.update_status = if c.state.settings.language_en {
@@ -2088,7 +2107,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 .into();
             }
             for st in &mut c.site_statuses {
-                if !st.ok && !st.failed && !st.warning && st.status != "…" {
+                if st.checking {
+                    st.status = if en {
+                        "Checking".into()
+                    } else {
+                        "Проверка".into()
+                    };
+                } else if !st.ok && !st.failed && !st.warning {
                     st.status = if en {
                         "Click to test".into()
                     } else {
@@ -2786,12 +2811,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 return;
             }
+            let en = c.state.settings.language_en;
             if let Some(st) = c.site_statuses.get_mut(i) {
-                if st.status == "…" {
+                if st.checking {
                     return;
                 }
                 st.warning = false;
-                st.status = "…".into();
+                st.checking = true;
+                st.status = if en {
+                    "Checking".into()
+                } else {
+                    "Проверка".into()
+                };
                 st.ok = false;
                 st.failed = false;
             }
@@ -2827,13 +2858,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             let port = c.state.settings.mixed_port;
+            let en = c.state.settings.language_en;
             for (i, (_, host, path)) in SITES.iter().enumerate() {
                 if let Some(st) = c.site_statuses.get_mut(i) {
-                    if st.status == "…" {
+                    if st.checking {
                         continue;
                     }
                     st.warning = false;
-                    st.status = "…".into();
+                    st.checking = true;
+                    st.status = if en {
+                        "Checking".into()
+                    } else {
+                        "Проверка".into()
+                    };
                     st.ok = false;
                     st.failed = false;
                 }
@@ -3004,6 +3041,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             if let Some(info) = c.update_info.clone().filter(|info| info.has_update) {
                 c.update_busy = true;
+                c.update_downloading = true;
                 c.update_status = if c.state.settings.language_en {
                     "Downloading and verifying Setup. Fjord will close when Setup opens."
                 } else {
@@ -3038,6 +3076,7 @@ fn main() -> Result<(), slint::PlatformError> {
             c.state.settings.include_beta_updates = v;
             c.update_info = None;
             c.update_available = false;
+            c.update_checked_ok = false;
             c.update_status.clear();
             c.update_url = "https://github.com/NoLimits97/fjord-vpn/releases".into();
             c.save_state();
@@ -3057,6 +3096,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             }
             c.update_busy = true;
+            c.update_downloading = false;
+            c.update_checked_ok = false;
             c.update_status = if c.state.settings.language_en {
                 "Checking GitHub releases…"
             } else {
@@ -3104,10 +3145,19 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut c = ctrl.borrow_mut();
         if c.state.settings.auto_check_updates && !c.state.settings.github_repo.trim().is_empty() {
             c.update_busy = true;
+            c.update_downloading = false;
+            c.update_checked_ok = false;
+            c.update_status = if c.state.settings.language_en {
+                "Checking GitHub releases…"
+            } else {
+                "Проверка релизов GitHub…"
+            }
+            .into();
             let _ = backend.send(ServiceCmd::CheckUpdates {
                 repo: c.state.settings.github_repo.clone(),
                 include_beta: c.state.settings.include_beta_updates,
             });
+            c.sync_ui(&ui);
         }
     }
 

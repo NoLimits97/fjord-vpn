@@ -14,8 +14,8 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> **Preview · 0.5.0-rc.5**
-> Both bundled routing cores (`Mihomo` and `clash-rs`) are verified on local routes. External traffic routing in TUN mode with a live subscription and the full GitHub self-update cycle are undergoing final verification.
+> **Source version · 0.6.0**
+> Both cores passed local routing checks. A user reported a successful Setup upgrade from rc.5 to rc.6. Testing of elevated updates and TUN routing across mode changes is still in progress.
 >
 > **Bring your own subscription:** Fjord VPN is a desktop client only and does not provide, bundle, or sell VPN servers.
 
@@ -34,7 +34,7 @@ Fjord VPN is a lightweight Windows desktop VPN client written in Rust and [Slint
 
 To build the preview from source, follow [docs/BUILD.md](docs/BUILD.md) and place the external core binaries (`cores/mihomo.exe`, `cores/clash-rs.exe`, `cores/wintun.dll`, and `wintun.dll`) alongside `fjord-vpn.exe`.
 
-1. Launch `fjord-vpn.exe` (or use `Start_Fjord_VPN.cmd` / `Start_Fjord_VPN_Admin.cmd` for TUN mode).
+1. Launch `fjord-vpn.exe`. For TUN, restart as administrator from Settings.
 2. Open **Profiles**, paste your own subscription URL (Clash YAML or link list), and click **Import**.
 3. Open **Servers**, run a latency check, and pick a server manually or via **Auto-select**.
 4. On **Home**, choose your interception mode (Local Proxy, System Proxy, or TUN) and connect.
@@ -62,7 +62,7 @@ To restore a missing Start menu or desktop shortcut, run Setup again, select the
 
 ## Build from source
 
-See [docs/BUILD.md](docs/BUILD.md) for prerequisites, Cargo workspace build/test commands, portable layout instructions, and building `Fjord-Setup-x64.exe` via `installer/build.ps1`.
+Run `.\build-fast.ps1` for local testing or `.\build-fast.ps1 -Release` for a verified release build. Both write the client, Setup and runtime dependencies to `builds\<version>\`. Rebuilding the same version replaces the previous output. See [docs/BUILD.md](docs/BUILD.md) for prerequisites and tests.
 
 ## Repository layout
 

@@ -2,6 +2,18 @@
 
 All notable changes to Fjord VPN are documented in this file.
 
+## [0.6.0] - Unreleased
+
+- Bound the Clash-rs mixed proxy explicitly to 127.0.0.1 so it passes the client's local listener check.
+- Added per-server latency animations, progress indicators for site checks and a favorite toggle next to the active server name.
+- Updated the tray button and distinguished checking for updates from downloading Setup.
+- Embedded the client version in Windows file properties. Local builds now place the client, runtime files and Setup together in `builds/<version>/`.
+
+## [0.5.0-rc.6] - 2026
+
+- Fixed Setup support for Cyrillic installation paths on Windows systems using a different code page.
+- Bumped the client version to test upgrades from rc.5 through Setup.
+
 ## [0.5.0-rc.5] - 2026
 
 - The Windows updater downloads and opens the full Setup package after verifying its size and SHA-256 against GitHub release metadata. Upgrade from rc.4 or earlier manually.

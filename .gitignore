@@ -1,5 +1,6 @@
 # Build outputs & local binaries (keep on disk, never commit)
 /target/
+/builds/
 /cores/
 /*.exe
 /*.dll
@@ -11,6 +12,9 @@
 /installer/payload/
 
 # Local agent state & internal audit notes
+/AGENTS.md
+/GEMINI.md
+/TODO.md
 /.lmclaude/
 /CARBON-AUDIT-*.md
 /CUSTOM-CORE-ANALYSIS.md

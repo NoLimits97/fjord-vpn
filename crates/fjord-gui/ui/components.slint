@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import {
     IconStar, IconPower, IconSignal, IconCheck,
     IconBolt, IconPulse, IconTrash, IconTray, IconRefresh,
-    IconCpu, IconFolder, IconDownload, IconSearch
+    IconCpu, IconFolder, IconDownload, IconSearch, IconUpdateCheck
 } from "icons.slint";
 
 export struct ServerItem {
@@ -68,6 +68,7 @@ export struct LiveConnectionItem {
 
 export struct SiteCheckItem {
     warning: bool,
+    checking: bool,
     name: string,
     status: string,
     ok: bool,
@@ -341,6 +342,9 @@ export component PrimaryButton inherits Rectangle {
     in property <bool> destructive: false;
     in property <bool> show-refresh: false;
     in property <bool> show-download: false;
+    in property <bool> show-update-check: false;
+    in property <bool> update-busy: false;
+    in property <bool> update-checked: false;
     in property <bool> compact: false;
     in property <bool> icon-only: false;
     private property <string> hint-text: icon-only ? label : "";
@@ -363,6 +367,14 @@ export component PrimaryButton inherits Rectangle {
         if show-bolt: VerticalLayout { alignment: center; IconBolt { color: Theme.on-accent; width: 16px; height: 16px; } }
         if show-refresh: VerticalLayout { alignment: center; IconRefresh { color: Theme.on-accent; } }
         if show-download: VerticalLayout { alignment: center; IconDownload { color: Theme.on-accent; } }
+        if show-update-check: VerticalLayout {
+            alignment: center;
+            IconUpdateCheck {
+                color: Theme.on-accent;
+                busy: root.update-busy;
+                checked: root.update-checked;
+            }
+        }
         if !icon-only: Text {
             text: label;
             font-size: compact ? Theme.fs-xs : Theme.fs-sm;
@@ -587,10 +599,13 @@ export component HeroBanner inherits Rectangle {
     in property <string> subtitle;
     in property <string> error-text;
     in property <int> route-mode: 0; // 0=Rule, 1=Global, 2=Direct
+    in property <bool> has-server: false;
+    in property <bool> favorite: false;
     in property <bool> compact: false;
     in property <bool> show-mascot: true;
     callback toggle-power();
     callback set-route-mode(int);
+    callback toggle-favorite();
 
     // Keep the entire button row visible even with wrapped messages.
     min-height: max(banner-content.preferred-height,
@@ -649,7 +664,7 @@ export component HeroBanner inherits Rectangle {
         }
 
         HorizontalLayout {
-            spacing: 11px;
+            spacing: 10px;
             alignment: start;
             VerticalLayout { alignment: center; FlagIcon { code: root.flag-code; } }
             Text {
@@ -658,9 +673,32 @@ export component HeroBanner inherits Rectangle {
                 font-weight: 700;
                 color: Theme.hero-ink;
                 vertical-alignment: center;
-                horizontal-stretch: 1;
+                horizontal-stretch: 0;
                 min-width: 0px;
                 overflow: elide;
+            }
+            if root.has-server: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: compact ? 28px : 30px;
+                    height: compact ? 28px : 30px;
+                    border-radius: 8px;
+                    background: hero-fav-ta.has-hover ? Theme.hero-btn-hover : Theme.hero-btn-bg;
+                    border-width: 1px;
+                    border-color: root.favorite ? Theme.gold : Theme.hero-btn-border;
+                    IconStar {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        color: root.favorite ? Theme.gold : Theme.hero-ink;
+                        filled: root.favorite;
+                    }
+                    hero-fav-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-favorite(); }
+                    }
+                }
             }
         }
 
@@ -865,7 +903,9 @@ export component ServerCard inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         IconSignal {
-                            color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                            busy: item.latency-ms == -2;
+                            color: item.latency-ms == -2 ? Theme.accent :
+                                   item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
                                    (item.latency-ms > 100 ? Theme.bad :
                                    (item.latency-ms >= 0 ? Theme.good : Theme.mute));
                         }
@@ -878,7 +918,8 @@ export component ServerCard inherits Rectangle {
                               item.latency-ms + (Theme.en ? " ms" : " мс");
                         font-size: Theme.fs-sm;
                         font-weight: 700;
-                        color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                        color: item.latency-ms == -2 ? Theme.accent :
+                               item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
                                (item.latency-ms > 100 ? Theme.bad :
                                (item.latency-ms >= 0 ? Theme.good : Theme.mute));
                         vertical-alignment: center;
@@ -975,7 +1016,9 @@ export component ServerListRow inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         IconSignal {
-                            color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                            busy: item.latency-ms == -2;
+                            color: item.latency-ms == -2 ? Theme.accent :
+                                   item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
                                    (item.latency-ms > 100 ? Theme.bad :
                                    (item.latency-ms >= 0 ? Theme.good : Theme.mute));
                         }
@@ -988,7 +1031,8 @@ export component ServerListRow inherits Rectangle {
                               item.latency-ms + (Theme.en ? " ms" : " мс");
                         font-size: Theme.fs-sm;
                         font-weight: 700;
-                        color: item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
+                        color: item.latency-ms == -2 ? Theme.accent :
+                               item.latency-ms == -4 ? Theme.gold : item.latency-ms == -3 ? Theme.danger :
                                (item.latency-ms > 100 ? Theme.bad :
                                (item.latency-ms >= 0 ? Theme.good : Theme.mute));
                         vertical-alignment: center;

@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+default-members = ["crates/fjord-gui"]
 members = [
     "crates/rust-vpn",
     "crates/fjord-gui",
