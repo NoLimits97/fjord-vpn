@@ -5,27 +5,22 @@ use std::process::Command;
 
 fn main() {
     slint_build::compile("ui/app.slint").expect("Slint UI compilation failed");
-    println!("cargo:rerun-if-changed=assets/fjord-tray.rgba");
+    println!("cargo:rerun-if-changed=assets/fjord.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon();
     }
 }
 
 fn embed_windows_icon() {
-    let input = Path::new("assets/fjord-tray.rgba");
-    let Ok(rgba) = fs::read(input) else {
-        println!("cargo:warning=Не найден assets/fjord-tray.rgba, иконка exe не встроена");
-        return;
-    };
-    // The source is a raw 32x32 RGBA image (4096 bytes).
-    if rgba.len() != 32 * 32 * 4 {
-        println!("cargo:warning=assets/fjord-tray.rgba имеет размер {} байт; ожидается 4096 (32x32 RGBA)", rgba.len());
+    let input = Path::new("assets/fjord.ico");
+    if !input.is_file() {
+        println!("cargo:warning=Не найден assets/fjord.ico, иконка exe не встроена");
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let ico = out.join("fjord-app.ico");
-    if let Err(e) = write_ico(&ico, &rgba) {
-        println!("cargo:warning=Не удалось создать ICO: {e}");
+    if let Err(e) = fs::copy(input, &ico) {
+        println!("cargo:warning=Не удалось скопировать ICO: {e}");
         return;
     }
     let Some(rc) = find_rc() else {
@@ -58,44 +53,6 @@ fn embed_windows_icon() {
         ),
         Err(e) => println!("cargo:warning=Не удалось запустить rc.exe: {e}"),
     }
-}
-
-fn write_ico(path: &Path, rgba: &[u8]) -> std::io::Result<()> {
-    let (w, h) = (32u32, 32u32);
-    let xor_len = w * h * 4;
-    let mask_len = w.div_ceil(32) * 4 * h;
-    let image_len = 40 + xor_len + mask_len;
-    let mut b = Vec::with_capacity(22 + image_len as usize);
-    b.extend_from_slice(&0u16.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.push(w as u8);
-    b.push(h as u8);
-    b.push(0);
-    b.push(0);
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&32u16.to_le_bytes());
-    b.extend_from_slice(&image_len.to_le_bytes());
-    b.extend_from_slice(&22u32.to_le_bytes());
-    b.extend_from_slice(&40u32.to_le_bytes());
-    b.extend_from_slice(&w.to_le_bytes());
-    b.extend_from_slice(&(h * 2).to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes());
-    b.extend_from_slice(&32u16.to_le_bytes());
-    b.extend_from_slice(&0u32.to_le_bytes());
-    b.extend_from_slice(&xor_len.to_le_bytes());
-    b.extend_from_slice(&0i32.to_le_bytes());
-    b.extend_from_slice(&0i32.to_le_bytes());
-    b.extend_from_slice(&0u32.to_le_bytes());
-    b.extend_from_slice(&0u32.to_le_bytes());
-    for row in (0..h as usize).rev() {
-        for x in 0..w as usize {
-            let i = (row * w as usize + x) * 4;
-            b.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
-        }
-    }
-    b.resize(b.len() + mask_len as usize, 0);
-    fs::write(path, b)
 }
 
 fn find_rc() -> Option<PathBuf> {

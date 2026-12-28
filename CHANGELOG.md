@@ -2,6 +2,11 @@
 
 All notable changes to Fjord VPN are documented in this file.
 
+## [0.5.0-rc.3] - 2026
+
+### Fixed
+- Embedded full multi-resolution Windows application icon (`256, 128, 64, 48, 32, 16`) generated from `fjord.svg` into `fjord-vpn.exe` instead of upscaling the `32x32` tray icon, fixing blurry desktop and taskbar shortcuts on HiDPI displays.
+
 ## [0.5.0-rc.2] - 2026
 
 ### Added

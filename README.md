@@ -14,7 +14,7 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-> **Preview · 0.5.0-rc.2**
+> **Preview · 0.5.0-rc.3**
 > Both bundled routing cores (`Mihomo` and `clash-rs`) are verified on local routes. External traffic routing in TUN mode with a live subscription and the full GitHub self-update cycle are undergoing final verification.
 >
 > **Bring your own subscription:** Fjord VPN is a desktop client only and does not provide, bundle, or sell VPN servers.
@@ -32,7 +32,7 @@ Fjord VPN is a lightweight Windows desktop VPN client written in Rust and [Slint
 
 ## Get started
 
-Because `0.5.0-rc.2` is currently a preview release, build from source following [docs/BUILD.md](docs/BUILD.md) and place the external core binaries (`cores/mihomo.exe`, `cores/clash-rs.exe`, `cores/wintun.dll`, and `wintun.dll`) alongside `fjord-vpn.exe`.
+Because `0.5.0-rc.3` is currently a preview release, build from source following [docs/BUILD.md](docs/BUILD.md) and place the external core binaries (`cores/mihomo.exe`, `cores/clash-rs.exe`, `cores/wintun.dll`, and `wintun.dll`) alongside `fjord-vpn.exe`.
 
 1. Launch `fjord-vpn.exe` (or use `Start_Fjord_VPN.cmd` / `Start_Fjord_VPN_Admin.cmd` for TUN mode).
 2. Open **Profiles**, paste your own subscription URL (Clash YAML or link list), and click **Import**.
