@@ -197,6 +197,22 @@ namespace FjordSetup
             PspFileCallback msgHandler,
             IntPtr context);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint GetShortPathNameW(string path, StringBuilder buffer, uint length);
+
+        // The cabinet engine can convert paths to the system code page even
+        // behind SetupIterateCabinetW. Keep the final destination Unicode.
+        private static string CabinetPath(string directory)
+        {
+            Encoding ansi = Encoding.Default;
+            if (ansi.GetString(ansi.GetBytes(directory)) == directory) return directory;
+            StringBuilder buffer = new StringBuilder(MAX_WIN32_PATH);
+            uint n = GetShortPathNameW(directory, buffer, (uint)buffer.Capacity);
+            if (n == 0 || n >= buffer.Capacity) return null;
+            string path = buffer.ToString();
+            return ansi.GetString(ansi.GetBytes(path)) == path ? path : null;
+        }
+
         public static string Sha256OfFile(string path)
         {
             using (SHA256 sha = SHA256.Create())
@@ -261,6 +277,32 @@ namespace FjordSetup
             string rootFull = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             Directory.CreateDirectory(rootFull);
 
+            if (CabinetPath(rootFull) != null)
+                return ExtractCabinet(rootFull, verifyHashes, onFileProgress);
+
+            // Some volumes disable 8.3 names. Extract in a separate workspace,
+            // then use Unicode file APIs to populate the same-volume staging dir.
+            string scratch = Path.Combine(Path.GetTempPath(), "fjord-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(scratch);
+            try
+            {
+                IList<string> files = ExtractCabinet(scratch, verifyHashes, onFileProgress);
+                foreach (string rel in files)
+                {
+                    string dest = Path.Combine(rootFull, rel);
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    File.Copy(Path.Combine(scratch, rel), dest, true);
+                }
+                return files;
+            }
+            finally
+            {
+                try { Directory.Delete(scratch, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static IList<string> ExtractCabinet(string rootFull, bool verifyHashes, Action<string, int, int> onFileProgress)
+        {
             IDictionary<string, string> manifest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             IList<PayloadFile> manifestFiles = EmbeddedPayload.ReadManifest();
             for (int i = 0; i < manifestFiles.Count; i++)
@@ -269,7 +311,10 @@ namespace FjordSetup
             }
             int totalExpected = manifestFiles.Count;
 
-            string tempCab = Path.Combine(rootFull, ".fjord-cab-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
+            string cabinetRoot = CabinetPath(rootFull);
+            if (cabinetRoot == null)
+                throw new IOException(L.T("Укажите папку TEMP с путём на латинице.", "Use an ASCII path for TEMP."));
+            string tempCab = Path.Combine(cabinetRoot, ".fjord-cab-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
             try
             {
                 using (Stream cabRes = EmbeddedPayload.OpenCabStream())
@@ -324,7 +369,10 @@ namespace FjordSetup
                                 Directory.CreateDirectory(parentDir);
                             }
 
-                            char[] chars = (dest + "\0").ToCharArray();
+                            string cabinetDest = Path.Combine(cabinetRoot, winRel);
+                            if (cabinetDest.Length >= MAX_WIN32_PATH - 1)
+                                throw new PathTooLongException("Cabinet target exceeds Win32 MAX_PATH: " + cabinetDest);
+                            char[] chars = (cabinetDest + "\0").ToCharArray();
                             Marshal.Copy(chars, 0, IntPtr.Add(p1, 22), chars.Length);
 
                             index++;
