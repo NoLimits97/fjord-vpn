@@ -6,6 +6,7 @@ mod clash_api;
 mod core_manager;
 #[cfg(test)]
 mod qa;
+mod recovery_block;
 mod service;
 mod store;
 mod subscription;
@@ -435,6 +436,7 @@ struct Controller {
     has_tray: bool,
     rules_pending: bool,
     pending_server: Option<String>,
+    switch_request: u64,
     pending_proxy: Option<bool>,
     save_error: RefCell<Option<String>>,
     writer: Option<store::StateWriter>,
@@ -505,6 +507,7 @@ impl Controller {
             has_tray,
             rules_pending: false,
             pending_server: None,
+            switch_request: 0,
             pending_proxy: None,
             save_error: RefCell::new(None),
             writer: None,
@@ -862,20 +865,34 @@ impl Controller {
             return;
         }
         if self.is_connecting_or_connected() {
-            if self.pending_server.is_none() && self.state.active_server_id == srv.id {
+            if self.pending_server.as_deref() == Some(srv.id.as_str())
+                || (self.pending_server.is_none() && self.state.active_server_id == srv.id)
+            {
                 return;
             }
+            self.switch_request = self.switch_request.wrapping_add(1);
             self.pending_server = Some(srv.id.clone());
-            self.toast = if self.state.settings.language_en {
-                format!("Testing {}…", srv.city)
-            } else {
-                format!("Проверка узла «{}»…", srv.city)
-            };
-            let _ = backend.send(ServiceCmd::SelectExternalProxy {
+            self.toast.clear();
+            let target = service::SwitchTarget {
+                request: self.switch_request,
                 server_id: srv.id.clone(),
-                proxy_name: srv.proxy_name().to_owned(),
+                name: srv.proxy_name().to_owned(),
                 endpoint: srv.endpoint,
-            });
+                mtu: srv.mtu,
+                keep_connections: self.state.settings.keep_connections_on_switch,
+            };
+            if backend
+                .send(ServiceCmd::SelectExternalProxy(target))
+                .is_err()
+            {
+                self.pending_server = None;
+                self.toast = if self.state.settings.language_en {
+                    "Could not contact the VPN service."
+                } else {
+                    "Служба VPN недоступна."
+                }
+                .into();
+            }
         } else {
             self.state.active_server_id = srv.id;
             self.save_state();
@@ -895,6 +912,7 @@ impl Controller {
             self.clear_sites();
         }
         let mut state_changed = session_changed
+            || self.telemetry.tun_recovery != snap.tun_recovery
             || self.telemetry.ipv6_bypass != snap.ipv6_bypass
             || self.telemetry.handshake_ok != snap.handshake_ok
             || self.telemetry.system_proxy_active != snap.system_proxy_active
@@ -911,10 +929,19 @@ impl Controller {
                 self.save_state();
                 state_changed = true;
             }
-            if self.pending_server.as_deref() == Some(snap.server_id.as_str()) {
+            // An ordinary stats update from A cannot acknowledge A → B → A
+            // while B's selector write is still being confirmed.
+            if self.pending_server.as_deref() == Some(snap.server_id.as_str())
+                && (self.telemetry.server_id != snap.server_id
+                    || self.switch_request == snap.confirmed_switch)
+            {
                 self.pending_server = None;
-                self.toast.clear();
                 state_changed = true;
+            }
+        } else if snap.tun_recovery > 0 && self.telemetry.state == ConnState::Connected {
+            // The old core's in-flight selector check was cancelled.
+            if self.pending_server.take().is_some() {
+                self.toast.clear();
             }
         } else if matches!(snap.state, ConnState::Error(_)) {
             self.pending_server = None;
@@ -978,6 +1005,10 @@ impl Controller {
 
     fn connect_current(&mut self, backend: &Backend) {
         let Some(srv) = self.active_server().cloned() else {
+            // An empty replacement profile must also cancel the old retry.
+            if self.is_connecting_or_connected() {
+                self.disconnect(backend);
+            }
             return;
         };
         let servers: Vec<ServerEntry> = self.profile_servers().into_iter().cloned().collect();
@@ -1005,6 +1036,7 @@ impl Controller {
             controller_port: self.state.settings.controller_port,
             enable_sysproxy: self.state.settings.system_proxy,
             enable_tun: self.state.settings.enable_tun,
+            block_during_tun_recovery: self.state.settings.block_during_tun_recovery,
             route_mode: self.state.settings.route_mode,
             data_dir: self.store.dir().to_path_buf(),
         });
@@ -1078,6 +1110,8 @@ impl Controller {
                 .unwrap_or(self.state.settings.system_proxy),
         );
         ui.set_enable_tun(self.tun_requested());
+        ui.set_block_during_tun_recovery(self.state.settings.block_during_tun_recovery);
+        ui.set_keep_connections_on_switch(self.state.settings.keep_connections_on_switch);
         ui.set_is_admin(self.is_admin);
         ui.set_tun_active(self.telemetry.tun_active);
         ui.set_tray_available(self.has_tray);
@@ -1113,6 +1147,13 @@ impl Controller {
         };
         let is_admin = self.is_admin;
         let status_text = match &self.telemetry.state {
+            ConnState::Connected if self.telemetry.tun_fault => {
+                if en {
+                    "FjordTUN unavailable · rechecking"
+                } else {
+                    "FjordTUN недоступен · повторная проверка"
+                }
+            }
             ConnState::Connected
                 if self.telemetry.route_mode != RouteMode::Direct
                     && !self.telemetry.handshake_ok =>
@@ -1157,6 +1198,13 @@ impl Controller {
                     (_, false, true, false) => "Подключено · Системный прокси",
                 }
             }
+            ConnState::Connecting if self.telemetry.tun_recovery > 0 => {
+                if en {
+                    "Restoring FjordTUN…"
+                } else {
+                    "Восстановление FjordTUN…"
+                }
+            }
             ConnState::Connecting => {
                 if en {
                     "Connecting…"
@@ -1182,6 +1230,7 @@ impl Controller {
         ui.set_connected(is_connected);
         ui.set_capturing(
             is_connected
+                && !self.telemetry.tun_fault
                 && !self.telemetry.ipv6_bypass
                 && self.telemetry.handshake_ok
                 && self.telemetry.route_mode != RouteMode::Direct
@@ -1222,7 +1271,18 @@ impl Controller {
                 self.effective_engine().label(),
                 ms_part
             );
-            ui.set_hero_subtitle(SharedString::from(sub.as_str()));
+            let pending = self.pending_server.as_ref().and_then(|id| {
+                self.state
+                    .servers
+                    .iter()
+                    .find(|s| &s.id == id && s.profile_id == self.state.active_profile_id)
+            });
+            let subtitle = match pending {
+                Some(node) if en => format!("Switching to {}…", node.city),
+                Some(node) => format!("Переключение на «{}»…", node.city),
+                None => sub,
+            };
+            ui.set_hero_subtitle(SharedString::from(subtitle.as_str()));
         } else {
             ui.set_hero_server_id(SharedString::new());
             ui.set_hero_favorite(false);
@@ -1299,6 +1359,7 @@ impl Controller {
                 favorite: s.favorite,
                 active: is_connected && s.id == self.state.active_server_id,
                 selected: s.id == self.state.active_server_id,
+                switching: self.pending_server.as_deref() == Some(s.id.as_str()),
                 latency_ms: lat,
                 endpoint: SharedString::from(s.endpoint.as_str()),
                 local_ip: SharedString::from(s.local_ip.as_str()),
@@ -1324,6 +1385,7 @@ impl Controller {
             favorite: false,
             active: false,
             selected: false,
+            switching: false,
             latency_ms: -1,
             endpoint: SharedString::new(),
             local_ip: SharedString::new(),
@@ -1415,6 +1477,21 @@ impl Controller {
             })
             .collect();
         ui.set_app_rule_items(ModelRc::new(VecModel::from(app_items)));
+
+        // Пресеты профилей правил
+        let preset_items: Vec<RulePresetItem> = self
+            .state
+            .rule_presets
+            .iter()
+            .map(|p| RulePresetItem {
+                id: SharedString::from(p.id.as_str()),
+                name: SharedString::from(p.name.as_str()),
+                active: !self.state.active_rule_preset_id.is_empty()
+                    && p.id == self.state.active_rule_preset_id,
+            })
+            .collect();
+        ui.set_rule_presets(ModelRc::new(VecModel::from(preset_items)));
+
         ui.set_routing_yaml_preview(SharedString::from(self.state.routing.to_yaml().as_str()));
         ui.set_routing_yaml_path(SharedString::from(
             self.store.routing_yaml_path().display().to_string(),
@@ -1581,6 +1658,297 @@ fn now_hms() -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+fn bind_rule_controls(ui: &AppWindow, ctrl: &Rc<RefCell<Controller>>, backend: &Backend) {
+    let ui_weak = ui.as_weak();
+    let browse_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    {
+        let ctrl = ctrl.clone();
+        let backend = backend.clone();
+        let weak = ui_weak.clone();
+        ui.on_apply_rules(move || {
+            let mut c = ctrl.borrow_mut();
+            if c.rules_pending && c.telemetry.state == ConnState::Connected {
+                c.connect_current(&backend);
+                if let Some(ui) = weak.upgrade() {
+                    c.sync_ui(&ui);
+                }
+            }
+        });
+    }
+    // Приложения: правила, запущенные процессы и диалог .exe
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        ui.on_set_default_route(move |idx| {
+            let mut c = ctrl.borrow_mut();
+            if c.state.routing.default_route == RoutePolicy::from_index(idx) {
+                return;
+            }
+            c.state.routing.default_route = RoutePolicy::from_index(idx);
+            c.state.active_rule_preset_id.clear();
+            c.toast.clear();
+            c.save();
+            let msg = format!(
+                "Маршрут по умолчанию: {}",
+                c.state.routing.default_route.as_yaml()
+            );
+            c.push_log(msg);
+            c.rules_pending = c.is_connecting_or_connected();
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        ui.on_set_app_route(move |row_idx, route_idx| {
+            let mut c = ctrl.borrow_mut();
+            if let Some(app) = c.state.routing.applications.get_mut(row_idx as usize) {
+                if app.route == RoutePolicy::from_index(route_idx) {
+                    return;
+                }
+                app.route = RoutePolicy::from_index(route_idx);
+                let msg = format!("Правило {} → {}", app.name, app.route.as_yaml());
+                c.state.active_rule_preset_id.clear();
+                c.toast.clear();
+                c.save();
+                c.push_log(msg);
+                c.rules_pending = c.is_connecting_or_connected();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        ui.on_open_process_picker(move || {
+            let mut c = ctrl.borrow_mut();
+            c.all_processes = sysinfo::list_running_processes();
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        ui.on_proc_filter_changed(move |q| {
+            let mut c = ctrl.borrow_mut();
+            c.proc_filter = q.to_string();
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui_weak.clone();
+        let browse_busy = browse_busy.clone();
+        let ctrl = ctrl.clone();
+        ui.on_browse_exe_file(move || {
+            let en = ctrl.borrow().state.settings.language_en;
+            if browse_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_browse_busy(true);
+            }
+            let ui_w = ui_weak.clone();
+            let busy_flag = browse_busy.clone();
+            std::thread::spawn(move || {
+                let path = sysinfo::pick_exe_dialog(en);
+                busy_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                let _ = ui_w.upgrade_in_event_loop(move |ui| {
+                    ui.set_browse_busy(false);
+                    if let Some(p) = path {
+                        ui.set_custom_exe_path(SharedString::from(p.as_str()));
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        ui.on_add_app_rule(move |raw, route_idx| {
+            let raw_str = raw.trim().trim_matches('"').trim();
+            let clean = raw_str
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(raw_str)
+                .trim()
+                .to_string();
+            if clean.is_empty() {
+                return;
+            }
+            let mut c = ctrl.borrow_mut();
+            if clean.contains([',', '\n', '\r']) || !clean.to_ascii_lowercase().ends_with(".exe") {
+                c.toast = if c.state.settings.language_en {
+                    "Choose a valid .exe name without commas"
+                } else {
+                    "Укажите имя .exe без запятых"
+                }
+                .into();
+                if let Some(ui) = ui_weak.upgrade() {
+                    c.sync_ui(&ui);
+                }
+                return;
+            }
+            if c.state
+                .routing
+                .applications
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(&clean))
+            {
+                c.toast = if c.state.settings.language_en {
+                    format!("Rule already exists for {clean}")
+                } else {
+                    format!("Правило для «{clean}» уже существует")
+                };
+                if let Some(ui) = ui_weak.upgrade() {
+                    c.sync_ui(&ui);
+                }
+                return;
+            }
+            let policy = RoutePolicy::from_index(route_idx);
+            c.state.routing.applications.push(AppRule {
+                name: clean.clone(),
+                route: policy,
+            });
+            c.state.active_rule_preset_id.clear();
+            c.toast.clear();
+            c.save();
+            c.push_log(format!("Добавлено правило: {clean} → {}", policy.as_yaml()));
+            c.toast = if c.state.settings.language_en {
+                format!("Applies to all processes named {clean}")
+            } else {
+                format!("Правило действует для всех процессов с именем «{clean}»")
+            };
+            c.rules_pending = c.is_connecting_or_connected();
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_custom_exe_path(SharedString::new());
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        ui.on_remove_app_rule(move |row_idx| {
+            let mut c = ctrl.borrow_mut();
+            let idx = row_idx as usize;
+            if idx < c.state.routing.applications.len() {
+                let removed = c.state.routing.applications.remove(idx);
+                c.state.active_rule_preset_id.clear();
+                c.toast.clear();
+                c.save();
+                c.push_log(format!("Удалено правило: {}", removed.name));
+                c.rules_pending = c.is_connecting_or_connected();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let weak = ui_weak.clone();
+        ui.on_apply_rule_preset(move |id| {
+            let mut c = ctrl.borrow_mut();
+            let Some(name) = c.state.apply_preset(id.as_str()) else {
+                return;
+            };
+            c.rules_pending = c.is_connecting_or_connected();
+            c.save();
+            c.push_log(format!("Выбран пресет правил «{name}»"));
+            c.toast = match (c.state.settings.language_en, c.rules_pending) {
+                (_, true) => String::new(),
+                (true, false) => format!("Selected preset “{name}”"),
+                (false, false) => format!("Выбран пресет «{name}»"),
+            };
+            if let Some(ui) = weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let weak = ui_weak.clone();
+        ui.on_begin_preset_edit(move || {
+            let mut c = ctrl.borrow_mut();
+            c.toast.clear();
+            if let Some(ui) = weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        let weak = ui_weak.clone();
+        ui.on_save_rule_preset(move |id, raw| {
+            use store::PresetError;
+            let mut c = ctrl.borrow_mut();
+            let en = c.state.settings.language_en;
+            if let Err(error) = c.state.save_preset(id.as_str(), raw.as_str()) {
+                let (ru, english) = match error {
+                    PresetError::Empty => ("Введите название пресета", "Enter a preset name"),
+                    PresetError::TooLong => ("Максимум 40 символов", "Use up to 40 characters"),
+                    PresetError::Duplicate => (
+                        "Пресет с таким названием уже есть",
+                        "That name is already in use",
+                    ),
+                    PresetError::Missing => ("Пресет не найден", "Preset not found"),
+                };
+                return if en { english } else { ru }.into();
+            }
+            c.save_state();
+            c.toast = match (en, id.is_empty()) {
+                (true, true) => "Preset created",
+                (true, false) => "Preset renamed",
+                (false, true) => "Пресет создан",
+                (false, false) => "Пресет переименован",
+            }
+            .into();
+            let msg = format!("{} «{}»", c.toast, raw.trim());
+            c.push_log(msg);
+            if let Some(ui) = weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+            SharedString::new()
+        });
+    }
+    {
+        let ctrl = ctrl.clone();
+        ui.on_delete_rule_preset(move |id| {
+            let mut c = ctrl.borrow_mut();
+            let Some(name) = c.state.delete_preset(id.as_str()) else {
+                return;
+            };
+            c.save_state();
+            c.push_log(format!("Удалён пресет правил «{name}»"));
+            c.toast = if c.state.settings.language_en {
+                "Preset deleted"
+            } else {
+                "Пресет удалён"
+            }
+            .into();
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     if let Some(request) = std::env::args_os().nth(1).and_then(|arg| {
@@ -1627,7 +1995,6 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let window_visible = Rc::new(Cell::new(true));
-    let browse_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let theme_timer = slint::Timer::default();
     {
         let ctrl = ctrl.clone();
@@ -1768,17 +2135,25 @@ fn main() -> Result<(), slint::PlatformError> {
                             }
                             UiEvent::SwitchFailed {
                                 session_id,
+                                request,
                                 server_id,
                                 error,
                             } => {
                                 if session_id != c.telemetry.session_id
+                                    || request != c.switch_request
                                     || c.pending_server.as_deref() != Some(server_id.as_str())
                                 {
                                     continue;
                                 }
                                 c.pending_server = None;
-                                c.push_log(error.clone());
-                                c.toast = error;
+                                c.push_log(error);
+                                c.toast = if c.state.settings.language_en {
+                                    "Switch failed. The previous server is still selected."
+                                } else {
+                                    "Не удалось переключиться. Выбран прежний сервер."
+                                }
+                                .into();
+                                logs_dirty.set(true);
                                 need_full = true;
                             }
                             UiEvent::ProxyApplied {
@@ -2715,195 +3090,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    {
-        let ctrl = ctrl.clone();
-        let backend = backend.clone();
-        let weak = ui_weak.clone();
-        ui.on_apply_rules(move || {
-            let mut c = ctrl.borrow_mut();
-            if c.rules_pending && c.telemetry.state == ConnState::Connected {
-                c.connect_current(&backend);
-                if let Some(ui) = weak.upgrade() {
-                    c.sync_ui(&ui);
-                }
-            }
-        });
-    }
-    // Приложения: правила, запущенные процессы и диалог .exe
-    {
-        let ctrl = ctrl.clone();
-        let ui_weak = ui_weak.clone();
-        ui.on_set_default_route(move |idx| {
-            let mut c = ctrl.borrow_mut();
-            if c.state.routing.default_route == RoutePolicy::from_index(idx) {
-                return;
-            }
-            c.state.routing.default_route = RoutePolicy::from_index(idx);
-            c.save();
-            let msg = format!(
-                "Маршрут по умолчанию: {}",
-                c.state.routing.default_route.as_yaml()
-            );
-            c.push_log(msg);
-            c.rules_pending = c.is_connecting_or_connected();
-            if let Some(ui) = ui_weak.upgrade() {
-                c.sync_ui(&ui);
-            }
-        });
-    }
-
-    {
-        let ctrl = ctrl.clone();
-        let ui_weak = ui_weak.clone();
-        ui.on_set_app_route(move |row_idx, route_idx| {
-            let mut c = ctrl.borrow_mut();
-            if let Some(app) = c.state.routing.applications.get_mut(row_idx as usize) {
-                if app.route == RoutePolicy::from_index(route_idx) {
-                    return;
-                }
-                app.route = RoutePolicy::from_index(route_idx);
-                let msg = format!("Правило {} → {}", app.name, app.route.as_yaml());
-                c.save();
-                c.push_log(msg);
-                c.rules_pending = c.is_connecting_or_connected();
-            }
-            if let Some(ui) = ui_weak.upgrade() {
-                c.sync_ui(&ui);
-            }
-        });
-    }
-
-    {
-        let ctrl = ctrl.clone();
-        let ui_weak = ui_weak.clone();
-        ui.on_open_process_picker(move || {
-            let mut c = ctrl.borrow_mut();
-            c.all_processes = sysinfo::list_running_processes();
-            if let Some(ui) = ui_weak.upgrade() {
-                c.sync_ui(&ui);
-            }
-        });
-    }
-
-    {
-        let ctrl = ctrl.clone();
-        let ui_weak = ui_weak.clone();
-        ui.on_proc_filter_changed(move |q| {
-            let mut c = ctrl.borrow_mut();
-            c.proc_filter = q.to_string();
-            if let Some(ui) = ui_weak.upgrade() {
-                c.sync_ui(&ui);
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui_weak.clone();
-        let browse_busy = browse_busy.clone();
-        let ctrl = ctrl.clone();
-        ui.on_browse_exe_file(move || {
-            let en = ctrl.borrow().state.settings.language_en;
-            if browse_busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.set_browse_busy(true);
-            }
-            let ui_w = ui_weak.clone();
-            let busy_flag = browse_busy.clone();
-            std::thread::spawn(move || {
-                let path = sysinfo::pick_exe_dialog(en);
-                busy_flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                let _ = ui_w.upgrade_in_event_loop(move |ui| {
-                    ui.set_browse_busy(false);
-                    if let Some(p) = path {
-                        ui.set_custom_exe_path(SharedString::from(p.as_str()));
-                    }
-                });
-            });
-        });
-    }
-
-    {
-        let ctrl = ctrl.clone();
-        let ui_weak = ui_weak.clone();
-        ui.on_add_app_rule(move |raw, route_idx| {
-            let raw_str = raw.trim().trim_matches('"').trim();
-            let clean = raw_str
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(raw_str)
-                .trim()
-                .to_string();
-            if clean.is_empty() {
-                return;
-            }
-            let mut c = ctrl.borrow_mut();
-            if clean.contains([',', '\n', '\r']) || !clean.to_ascii_lowercase().ends_with(".exe") {
-                c.toast = if c.state.settings.language_en {
-                    "Choose a valid .exe name without commas"
-                } else {
-                    "Укажите имя .exe без запятых"
-                }
-                .into();
-                if let Some(ui) = ui_weak.upgrade() {
-                    c.sync_ui(&ui);
-                }
-                return;
-            }
-            if c.state
-                .routing
-                .applications
-                .iter()
-                .any(|a| a.name.eq_ignore_ascii_case(&clean))
-            {
-                c.toast = if c.state.settings.language_en {
-                    format!("Rule already exists for {clean}")
-                } else {
-                    format!("Правило для «{clean}» уже существует")
-                };
-                if let Some(ui) = ui_weak.upgrade() {
-                    c.sync_ui(&ui);
-                }
-                return;
-            }
-            let policy = RoutePolicy::from_index(route_idx);
-            c.state.routing.applications.push(AppRule {
-                name: clean.clone(),
-                route: policy,
-            });
-            c.save();
-            c.push_log(format!("Добавлено правило: {clean} → {}", policy.as_yaml()));
-            c.toast = if c.state.settings.language_en {
-                format!("Applies to all processes named {clean}")
-            } else {
-                format!("Правило действует для всех процессов с именем «{clean}»")
-            };
-            c.rules_pending = c.is_connecting_or_connected();
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.set_custom_exe_path(SharedString::new());
-                c.sync_ui(&ui);
-            }
-        });
-    }
-
-    {
-        let ctrl = ctrl.clone();
-        let ui_weak = ui_weak.clone();
-        ui.on_remove_app_rule(move |row_idx| {
-            let mut c = ctrl.borrow_mut();
-            let idx = row_idx as usize;
-            if idx < c.state.routing.applications.len() {
-                let removed = c.state.routing.applications.remove(idx);
-                c.save();
-                c.push_log(format!("Удалено правило: {}", removed.name));
-                c.rules_pending = c.is_connecting_or_connected();
-            }
-            if let Some(ui) = ui_weak.upgrade() {
-                c.sync_ui(&ui);
-            }
-        });
-    }
+    bind_rule_controls(&ui, &ctrl, &backend);
 
     // Тест сайтов (M-6: не шлём в закрытый локальный прокси, если VPN отключён)
     {
@@ -3082,6 +3269,32 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_set_system_proxy(move |enable| {
             let mut c = ctrl.borrow_mut();
             c.request_proxy(enable, &backend);
+            if let Some(ui) = ui_weak.upgrade() {
+                c.sync_ui(&ui);
+            }
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        ui.on_set_keep_connections(move |keep| {
+            let mut c = ctrl.borrow_mut();
+            c.state.settings.keep_connections_on_switch = keep;
+            c.save_state();
+        });
+    }
+
+    {
+        let ctrl = ctrl.clone();
+        let ui_weak = ui_weak.clone();
+        let backend = backend.clone();
+        ui.on_set_recovery_block(move |enable| {
+            let mut c = ctrl.borrow_mut();
+            c.state.settings.block_during_tun_recovery = enable;
+            c.save_state();
+            if c.is_connecting_or_connected() {
+                let _ = backend.send(ServiceCmd::SetRecoveryBlock(enable));
+            }
             if let Some(ui) = ui_weak.upgrade() {
                 c.sync_ui(&ui);
             }

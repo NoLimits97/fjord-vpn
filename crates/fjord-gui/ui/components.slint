@@ -15,6 +15,7 @@ export struct ServerItem {
     favorite: bool,
     active: bool,
     selected: bool,
+    switching: bool,
     latency-ms: int,      // -1 = не проверялся, -2 = проверяется, -3 = сбой, -4 = повторить
     endpoint: string,
     local-ip: string,
@@ -50,6 +51,12 @@ export struct ProfileItem {
 export struct AppRuleItem {
     name: string,
     route-index: int, // 0 = Напрямую, 1 = Через VPN
+}
+
+export struct RulePresetItem {
+    id: string,
+    name: string,
+    active: bool,
 }
 
 export struct ProcessItem {
@@ -801,7 +808,7 @@ export component ServerCard inherits Rectangle {
     border-radius: 16px;
     background: item.selected ? Theme.tint : (card-ta.has-hover ? Theme.panel-hover : Theme.panel);
     border-width: 1px;
-    border-color: item.selected ? Theme.accent : (card-ta.has-hover ? Theme.mute : Theme.line);
+    border-color: item.switching ? Theme.gold : (item.selected ? Theme.accent : (card-ta.has-hover ? Theme.mute : Theme.line));
 
     card-ta := TouchArea {
         mouse-cursor: pointer;
@@ -881,10 +888,10 @@ export component ServerCard inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 8px; padding-right: 8px;
                         Text {
-                            text: item.active ? (Theme.en ? "Active" : "Активен") : item.protocol;
+                            text: item.switching ? (Theme.en ? "Switching…" : "Переход…") : (item.active ? (Theme.en ? "Active" : "Активен") : item.protocol);
                             font-size: 12px;
                             font-weight: 700;
-                            color: item.active ? Theme.accent : Theme.ink-2;
+                            color: item.switching ? Theme.gold : (item.active ? Theme.accent : Theme.ink-2);
                             vertical-alignment: center;
                         }
                     }
@@ -947,7 +954,7 @@ export component ServerListRow inherits Rectangle {
     border-radius: 12px;
     background: item.selected ? Theme.tint : (row-ta.has-hover ? Theme.panel-hover : Theme.panel);
     border-width: 1px;
-    border-color: item.selected ? Theme.accent : (row-ta.has-hover ? Theme.mute : Theme.line);
+    border-color: item.switching ? Theme.gold : (item.selected ? Theme.accent : (row-ta.has-hover ? Theme.mute : Theme.line));
 
     row-ta := TouchArea {
         mouse-cursor: pointer;
@@ -996,10 +1003,10 @@ export component ServerListRow inherits Rectangle {
         }
 
         Text {
-            text: item.active ? (Theme.en ? "Active" : "Активен") : item.protocol;
+            text: item.switching ? (Theme.en ? "Switching…" : "Переход…") : (item.active ? (Theme.en ? "Active" : "Активен") : item.protocol);
             font-size: Theme.fs-xs;
             font-weight: 700;
-            color: item.active ? Theme.accent : Theme.ink-2;
+            color: item.switching ? Theme.gold : (item.active ? Theme.accent : Theme.ink-2);
             vertical-alignment: center;
             width: 1px * Math.round((root.compact ? 78.0 : 104.0) * Theme.ui-scale-pct / 100);
             overflow: elide;

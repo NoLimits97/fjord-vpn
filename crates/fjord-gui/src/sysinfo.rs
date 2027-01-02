@@ -181,9 +181,25 @@ pub fn pick_exe_dialog(en: bool) -> Option<String> {
     }
 }
 
+#[derive(Debug)]
+pub enum TunError {
+    Adapter(String),
+    Route(String),
+}
+
+impl std::fmt::Display for TunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Adapter(message) | Self::Route(message) => f.write_str(message),
+        }
+    }
+}
+
 #[cfg(not(windows))]
-pub fn tun_status(_: &str, _: &[std::net::Ipv4Addr]) -> Result<(u64, u64), String> {
-    Err("Проверка маршрутов доступна только в Windows".into())
+pub fn tun_status(_: &str, _: &[std::net::Ipv4Addr]) -> Result<(u64, u64), TunError> {
+    Err(TunError::Route(
+        "Проверка маршрутов доступна только в Windows".into(),
+    ))
 }
 #[cfg(not(windows))]
 pub fn pick_exe_dialog(en: bool) -> Option<String> {
@@ -381,7 +397,7 @@ pub fn wait_for_previous_instance() -> bool {
 /// The byte counters belong to the adapter, not to the core's mixed listener.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-pub fn tun_status(name: &str, destinations: &[std::net::Ipv4Addr]) -> Result<(u64, u64), String> {
+pub fn tun_status(name: &str, destinations: &[std::net::Ipv4Addr]) -> Result<(u64, u64), TunError> {
     use windows_sys::Win32::NetworkManagement::{
         IpHelper::{ConvertInterfaceAliasToLuid, GetBestInterface, GetIfEntry2, MIB_IF_ROW2},
         Ndis::IfOperStatusUp,
@@ -392,20 +408,22 @@ pub fn tun_status(name: &str, destinations: &[std::net::Ipv4Addr]) -> Result<(u6
         let mut row: MIB_IF_ROW2 = std::mem::zeroed();
         let err = ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut row.InterfaceLuid);
         if err != 0 {
-            return Err(format!("Адаптер {name} не найден (Windows {err})"));
+            return Err(TunError::Adapter(format!(
+                "Адаптер {name} не найден (Windows {err})"
+            )));
         }
         let err = GetIfEntry2(&mut row);
         if err != 0 || row.OperStatus != IfOperStatusUp {
-            return Err(format!(
+            return Err(TunError::Adapter(format!(
                 "Адаптер {name} не готов (Windows {err}, статус {})",
                 row.OperStatus
-            ));
+            )));
         }
         for dest in destinations {
             let mut index = 0;
             let err = GetBestInterface(u32::from_ne_bytes(dest.octets()), &mut index);
             if err != 0 || index != row.InterfaceIndex {
-                return Err(format!("Маршрут к {dest} не через {name} (интерфейс {index}, ожидался {}, Windows {err})", row.InterfaceIndex));
+                return Err(TunError::Route(format!("Маршрут к {dest} не через {name} (интерфейс {index}, ожидался {}, Windows {err})", row.InterfaceIndex)));
             }
         }
         Ok((row.InOctets, row.OutOctets))

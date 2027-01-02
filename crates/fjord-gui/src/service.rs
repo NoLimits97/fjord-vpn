@@ -3,6 +3,9 @@
 //! - Импорт/обновление подписок по URL, параллельный пинг и проверка доступности сайтов.
 
 mod batch;
+mod switching;
+use switching::Step;
+pub use switching::SwitchTarget;
 
 use std::collections::hash_map::RandomState;
 use std::fs;
@@ -20,13 +23,18 @@ use tokio::time;
 
 use crate::clash_api::{self, LiveConnItem};
 use crate::core_manager::{build_clash_runtime_yaml, spawn_external_core, CoreDiscovery};
+use crate::recovery_block::RecoveryBlock;
 use crate::store::{CoreEngine, RouteMode, RoutingConfig, ServerEntry};
 use crate::subscription::{fetch_subscription, ImportedSubscription};
+use crate::sysinfo::TunError;
 use crate::sysproxy::SystemProxyGuard;
 use crate::updater::{check_github_updates, UpdateInfo};
 
 pub static IN_TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const CHART_POINTS: usize = 36;
+const TUN_RECOVERY_DELAYS: [u64; 2] = [1, 2];
+const TUN_STABLE_UPTIME: u64 = 60;
+const TUN_START_SETTLE: Duration = Duration::from_secs(1);
 pub const SITE_SLOTS: usize = 2;
 const DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 
@@ -42,6 +50,7 @@ pub enum ConnState {
 pub struct TelemetrySnapshot {
     pub state: ConnState,
     pub session_id: u64,
+    pub confirmed_switch: u64,
     pub server_id: String,
     pub route_mode: RouteMode,
     pub mode_label: String,
@@ -66,6 +75,8 @@ pub struct TelemetrySnapshot {
     pub live_connections: Vec<LiveConnItem>,
     pub system_proxy_active: bool,
     pub tun_active: bool,
+    pub tun_fault: bool,
+    pub tun_recovery: usize,
     pub ipv6_bypass: bool,
 }
 
@@ -74,6 +85,7 @@ impl Default for TelemetrySnapshot {
         Self {
             state: ConnState::Disconnected,
             session_id: 0,
+            confirmed_switch: 0,
             server_id: String::new(),
             route_mode: RouteMode::Rule,
             mode_label: CoreEngine::Mihomo.label().into(),
@@ -96,6 +108,8 @@ impl Default for TelemetrySnapshot {
             live_connections: Vec::new(),
             system_proxy_active: false,
             tun_active: false,
+            tun_fault: false,
+            tun_recovery: 0,
             ipv6_bypass: false,
         }
     }
@@ -104,6 +118,66 @@ impl Default for TelemetrySnapshot {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    #[test]
+    fn tun_fault_is_visible_on_first_sample_and_clears_on_recovery() {
+        let mut monitor = TunMonitor {
+            failures: 0,
+            baseline: None,
+        };
+        let mut snap = TelemetrySnapshot {
+            tun_active: true,
+            ..Default::default()
+        };
+        let mut block = RecoveryBlock::new(std::path::Path::new("unused"), false);
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event| {
+            if let UiEvent::Telemetry(snap) = event {
+                events.borrow_mut().push((snap.tun_active, snap.tun_fault));
+            }
+        };
+        let mut sample = |value| monitor.observe(value, &mut block, &mut snap, 1, &emit);
+        let lost = || Err(TunError::Adapter("Windows 87".into()));
+        assert!(sample(lost()).is_ok());
+        assert_eq!(*events.borrow(), [(false, true)]);
+        assert!(sample(Ok((1, 1))).is_ok());
+        assert_eq!(*events.borrow(), [(false, true), (true, false)]);
+        assert!(sample(lost()).is_ok());
+        assert!(sample(lost()).is_ok());
+        assert!(matches!(sample(lost()), Err(CoreFailure::AdapterLost(_))));
+    }
+
+    #[tokio::test]
+    async fn silent_controller_has_one_startup_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let start = Instant::now();
+        // Keep the listener open without answering any request.
+        let result = time::timeout(
+            Duration::from_secs(8),
+            wait_for_controller(port, "", || None),
+        )
+        .await
+        .unwrap();
+        assert!(result.unwrap_err().contains("6 с"));
+        assert!(start.elapsed() >= Duration::from_secs(6));
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_controller_wait() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut inbox = SessionInbox {
+            rx,
+            queued: Default::default(),
+            block: RecoveryBlock::new(std::path::Path::new("unused"), false),
+        };
+        tx.send(SessionMsg::Stop).unwrap();
+        assert!(inbox
+            .until_stop(wait_for_controller(0, "", || None))
+            .await
+            .unwrap()
+            .is_none());
+    }
 
     #[tokio::test]
     async fn stop_does_not_detach_an_unresponsive_session() {
@@ -146,6 +220,7 @@ pub enum UiEvent {
     Log(String),
     SwitchFailed {
         session_id: u64,
+        request: u64,
         server_id: String,
         error: String,
     },
@@ -198,20 +273,18 @@ pub enum ServiceCmd {
         controller_port: u16,
         enable_sysproxy: bool,
         enable_tun: bool,
+        block_during_tun_recovery: bool,
         route_mode: RouteMode,
         data_dir: PathBuf,
     },
     SetRouteMode(RouteMode),
+    SetRecoveryBlock(bool),
     InstallUpdate(UpdateInfo),
     CheckUpdates {
         repo: String,
         include_beta: bool,
     },
-    SelectExternalProxy {
-        server_id: String,
-        proxy_name: String,
-        endpoint: String,
-    },
+    SelectExternalProxy(SwitchTarget),
     SetSystemProxy {
         enable: bool,
         mixed_port: u16,
@@ -253,17 +326,66 @@ struct ControllerHandle {
 
 enum SessionMsg {
     Stop,
+    SetRecoveryBlock(bool),
     Burst,
-    SwitchProxy {
-        server_id: String,
-        name: String,
-        endpoint: String,
-    },
-    ToggleSysProxy {
-        enable: bool,
-        mixed_port: u16,
-    },
+    SwitchProxy(SwitchTarget),
+    ToggleSysProxy { enable: bool, mixed_port: u16 },
     SwitchMode(RouteMode),
+}
+
+// Backoff and startup can take several seconds. Let Stop interrupt either
+// immediately, keeping ordinary UI commands ordered for the ready core.
+struct SessionInbox {
+    rx: mpsc::UnboundedReceiver<SessionMsg>,
+    queued: std::collections::VecDeque<SessionMsg>,
+    block: RecoveryBlock,
+}
+
+impl SessionInbox {
+    async fn until_stop<T>(
+        &mut self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<Option<T>, String> {
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                msg = self.rx.recv() => match msg {
+                    None | Some(SessionMsg::Stop) => return Ok(None),
+                    Some(SessionMsg::SetRecoveryBlock(enabled)) => self.block.set_enabled(enabled)?,
+                    Some(command) => self.queued.push_back(command),
+                },
+                result = &mut work => return Ok(Some(result)),
+            }
+        }
+    }
+
+    async fn recv(&mut self, committing: bool) -> Option<SessionMsg> {
+        if self.rx.is_closed() {
+            return None;
+        }
+        if !committing {
+            if let Some(command) = self.queued.pop_front() {
+                return Some(command);
+            }
+        }
+        // Keep monitoring TUN during selector writes. Serialize mode and node
+        // changes, but never delay Stop or changes to recovery protection.
+        loop {
+            match self.rx.recv().await {
+                Some(command)
+                    if committing
+                        && !matches!(
+                            &command,
+                            SessionMsg::Stop | SessionMsg::SetRecoveryBlock(_)
+                        ) =>
+                {
+                    self.queued.push_back(command);
+                }
+                msg => return msg,
+            }
+        }
+    }
 }
 
 pub fn spawn_backend<F>(
@@ -299,20 +421,17 @@ where
                     if matches!(
                         &cmd,
                         ServiceCmd::ConnectExternal { .. }
-                            | ServiceCmd::Shutdown
-                            | ServiceCmd::Disconnect(_)
-                            | ServiceCmd::StopPing
-                            | ServiceCmd::PingBatch { .. }
-                    ) {
-                        batch::stop(&mut active_ping).await;
-                    }
-                    if matches!(
-                        &cmd,
-                        ServiceCmd::ConnectExternal { .. }
                             | ServiceCmd::Disconnect(_)
                             | ServiceCmd::Shutdown
                     ) {
                         site_tasks.abort_all();
+                        tokio::join!(
+                            biased;
+                            stop_active(&mut active_ctrl, &mut active_task),
+                            batch::stop(&mut active_ping)
+                        );
+                    } else if matches!(&cmd, ServiceCmd::StopPing | ServiceCmd::PingBatch { .. }) {
+                        batch::stop(&mut active_ping).await;
                     }
                     match cmd {
                         ServiceCmd::ConnectExternal {
@@ -325,11 +444,10 @@ where
                             controller_port,
                             enable_sysproxy,
                             enable_tun,
+                            block_during_tun_recovery,
                             route_mode,
                             data_dir,
                         } => {
-                            stop_active(&mut active_ctrl, &mut active_task).await;
-
                             let secret = generate_session_secret();
                             active_api = Some(ControllerHandle {
                                 port: controller_port,
@@ -351,6 +469,7 @@ where
                                     secret,
                                     enable_sysproxy,
                                     enable_tun,
+                                    block_during_tun_recovery,
                                     route_mode,
                                     data_dir,
                                     s_rx,
@@ -358,6 +477,11 @@ where
                                 )
                                 .await;
                             }));
+                        }
+                        ServiceCmd::SetRecoveryBlock(enabled) => {
+                            if let Some(ctrl) = &active_ctrl {
+                                let _ = ctrl.send(SessionMsg::SetRecoveryBlock(enabled));
+                            }
                         }
                         ServiceCmd::SetRouteMode(mode) => {
                             if let Some(ctrl) = &active_ctrl {
@@ -379,17 +503,9 @@ where
                                 emit_clone(UiEvent::UpdateChecked(res));
                             });
                         }
-                        ServiceCmd::SelectExternalProxy {
-                            server_id,
-                            proxy_name,
-                            endpoint,
-                        } => {
+                        ServiceCmd::SelectExternalProxy(target) => {
                             if let Some(ctrl) = &active_ctrl {
-                                let _ = ctrl.send(SessionMsg::SwitchProxy {
-                                    server_id,
-                                    name: proxy_name,
-                                    endpoint,
-                                });
+                                let _ = ctrl.send(SessionMsg::SwitchProxy(target));
                             }
                         }
                         ServiceCmd::SetSystemProxy { enable, mixed_port } => {
@@ -399,7 +515,6 @@ where
                             }
                         }
                         ServiceCmd::Disconnect(session_id) => {
-                            stop_active(&mut active_ctrl, &mut active_task).await;
                             active_api = None;
                             emit(UiEvent::Log("Отключено пользователем".into()));
                             emit(UiEvent::Telemetry(TelemetrySnapshot {
@@ -493,10 +608,7 @@ where
                                 });
                             });
                         }
-                        ServiceCmd::Shutdown => {
-                            stop_active(&mut active_ctrl, &mut active_task).await;
-                            break;
-                        }
+                        ServiceCmd::Shutdown => break,
                     }
                 }
                 site_tasks.abort_all();
@@ -666,6 +778,139 @@ async fn verify_node(
     }
 }
 
+async fn wait_for_controller(
+    port: u16,
+    secret: &str,
+    mut exited: impl FnMut() -> Option<String>,
+) -> Result<String, String> {
+    time::timeout(Duration::from_secs(6), async {
+        loop {
+            if let Some(error) = exited() {
+                return Err(error);
+            }
+            if let Ok(version) = clash_api::get_version(port, secret).await {
+                return Ok(version);
+            }
+            time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .map_err(|_| format!("Контроллер 127.0.0.1:{port} не ответил за 6 с"))?
+}
+
+enum ModeResult {
+    Applied(RouteMode, Option<u32>),
+    Rejected(String),
+    Failed(String),
+}
+
+async fn change_mode(
+    port: u16,
+    secret: String,
+    peer: String,
+    current: RouteMode,
+    mode: RouteMode,
+    rtt: Option<u32>,
+) -> ModeResult {
+    let delay = if current == RouteMode::Direct {
+        match verify_node(port, &secret, &peer, mode).await {
+            Ok(delay) => delay,
+            Err(error) => return ModeResult::Rejected(error),
+        }
+    } else if mode == RouteMode::Direct {
+        None
+    } else {
+        rtt
+    };
+    if let Err(error) = clash_api::apply_mode(port, &secret, mode).await {
+        if let Err(rollback) = clash_api::apply_mode(port, &secret, current).await {
+            return ModeResult::Failed(format!(
+                "{error}. Не удалось восстановить режим: {rollback}"
+            ));
+        }
+        return ModeResult::Rejected(error);
+    }
+    ModeResult::Applied(mode, delay)
+}
+
+struct TunMonitor {
+    failures: usize,
+    baseline: Option<(u64, u64)>,
+}
+
+impl TunMonitor {
+    fn observe(
+        &mut self,
+        sample: Result<(u64, u64), TunError>,
+        block: &mut RecoveryBlock,
+        snap: &mut TelemetrySnapshot,
+        core_pid: u32,
+        emit: &impl Fn(UiEvent),
+    ) -> Result<(), CoreFailure> {
+        let session_id = snap.session_id;
+        match sample {
+            Ok((rx, tx)) => {
+                if self.failures > 0 {
+                    block.set_recovering(false)?;
+                    snap.tun_active = true;
+                    snap.tun_fault = false;
+                    emit(UiEvent::Telemetry(snap.clone()));
+                }
+                self.failures = 0;
+                if self.baseline.is_some_and(|(r, t)| rx > r && tx > t) {
+                    emit(UiEvent::Log(
+                        "FjordTUN: зарегистрирован трафик в обе стороны".into(),
+                    ));
+                    self.baseline = None;
+                }
+            }
+            Err(reason) => {
+                // Block on the first adapter failure, before the
+                // remaining samples confirm that a restart is needed.
+                if matches!(&reason, TunError::Adapter(_)) {
+                    block.set_recovering(true)?;
+                }
+                if self.failures == 0 {
+                    snap.tun_active = false;
+                    snap.tun_fault = true;
+                    emit(UiEvent::Telemetry(snap.clone()));
+                }
+                self.failures += 1;
+                emit(UiEvent::Log(format!(
+                    "FjordTUN · сеанс {session_id}, PID {core_pid} · проверка {}/3: {reason}",
+                    self.failures
+                )));
+                if self.failures >= 3 {
+                    return Err(CoreFailure::tun("Потерян маршрут TUN", reason));
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+enum CoreFailure {
+    AdapterLost(String),
+    Fatal(String),
+}
+
+impl CoreFailure {
+    fn tun(stage: &str, error: TunError) -> Self {
+        let message = format!("{stage}: {error}");
+        match error {
+            TunError::Adapter(_) => Self::AdapterLost(message),
+            TunError::Route(_) => Self::Fatal(message),
+        }
+    }
+}
+
+impl From<String> for CoreFailure {
+    fn from(message: String) -> Self {
+        Self::Fatal(message)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_external_session<F>(
     session_id: u64,
@@ -678,14 +923,14 @@ async fn run_external_session<F>(
     secret: String,
     enable_sysproxy: bool,
     enable_tun: bool,
+    block_during_tun_recovery: bool,
     route_mode: RouteMode,
     data_dir: PathBuf,
-    mut ctrl: mpsc::UnboundedReceiver<SessionMsg>,
+    ctrl: mpsc::UnboundedReceiver<SessionMsg>,
     emit: Arc<F>,
 ) where
     F: Fn(UiEvent) + Send + Sync + 'static,
 {
-    let mut sysproxy = SystemProxyGuard::new();
     let mut snap = TelemetrySnapshot {
         state: ConnState::Connecting,
         session_id,
@@ -739,59 +984,176 @@ async fn run_external_session<F>(
         None
     };
 
-    let cfg_result = build_clash_runtime_yaml(
-        &servers,
-        selected.proxy_name(),
-        &routing,
-        mixed_port,
-        controller_port,
-        &secret,
-        effective_tun,
-        // Never start in GLOBAL while its initial choice may still be DIRECT.
-        if route_mode == RouteMode::Global {
-            "rule"
-        } else {
-            route_mode.as_clash()
-        },
-        (engine == CoreEngine::Mihomo)
-            .then_some(profile.as_ref().unwrap_or(&serde_yaml::Value::Null)),
-    );
-
-    let config_text = match cfg_result {
-        Ok(c) => c,
-        Err(err) => {
-            snap.state = ConnState::Error(err.clone());
-            emit(UiEvent::Log(err));
-            emit(UiEvent::Telemetry(snap));
+    let mut ctrl = SessionInbox {
+        rx: ctrl,
+        queued: Default::default(),
+        block: RecoveryBlock::new(&binary, block_during_tun_recovery),
+    };
+    let mut want_proxy = enable_sysproxy;
+    let mut recoveries = 0;
+    let failure = loop {
+        if ctrl.rx.is_closed() {
             return;
         }
-    };
-
-    emit(UiEvent::Log(format!(
-        "Запуск {} ({}) · mixed 127.0.0.1:{mixed_port}",
-        engine.label(),
-        binary
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("core")
-    )));
-
-    if let Err(error) = check_ports(mixed_port, controller_port) {
-        snap.state = ConnState::Error(error.clone());
-        emit(UiEvent::Log(error));
-        emit(UiEvent::Telemetry(snap));
-        return;
-    }
-    let (mut child, _cfg_path, _job_guard) =
-        match spawn_external_core(engine, &binary, &data_dir, &config_text, effective_tun) {
-            Ok(v) => v,
-            Err(err) => {
-                snap.state = ConnState::Error(err.clone());
-                emit(UiEvent::Log(err));
-                emit(UiEvent::Telemetry(snap));
-                return;
-            }
+        // A live session may have switched node, routing mode or proxy since
+        // the original ConnectExternal. Rebuild from its confirmed state.
+        let config_text = match build_clash_runtime_yaml(
+            &servers,
+            &snap.tunnel_peer,
+            &routing,
+            mixed_port,
+            controller_port,
+            &secret,
+            effective_tun,
+            // Never start in GLOBAL while its initial choice may still be DIRECT.
+            if snap.route_mode == RouteMode::Global {
+                "rule"
+            } else {
+                snap.route_mode.as_clash()
+            },
+            (engine == CoreEngine::Mihomo)
+                .then_some(profile.as_ref().unwrap_or(&serde_yaml::Value::Null)),
+        ) {
+            Ok(config) => config,
+            Err(error) => break error,
         };
+
+        if let Err(error) = check_ports(mixed_port, controller_port) {
+            break error;
+        }
+        let (mut child, _cfg_path, job) =
+            match spawn_external_core(engine, &binary, &data_dir, &config_text, effective_tun) {
+                Ok(v) => v,
+                Err(error) => break error,
+            };
+        let pid = child.id().unwrap_or_default();
+        emit(UiEvent::Log(format!(
+            "Запуск {} · сеанс {session_id}, PID {pid} · mixed 127.0.0.1:{mixed_port}",
+            engine.label()
+        )));
+
+        let mut sysproxy = SystemProxyGuard::new();
+        let result = supervise_core(
+            engine,
+            mixed_port,
+            controller_port,
+            &secret,
+            want_proxy,
+            effective_tun,
+            &mut child,
+            &mut sysproxy,
+            &mut snap,
+            &mut ctrl,
+            emit.clone(),
+        )
+        .await;
+
+        // Cover teardown too, including a lost adapter during startup.
+        let protection =
+            if matches!(&result, Err(CoreFailure::AdapterLost(_))) && !ctrl.rx.is_closed() {
+                ctrl.block.set_recovering(true)
+            } else {
+                Ok(())
+            };
+        // Always release the previous core and its proxy before any retry.
+        if snap.state == ConnState::Connected {
+            want_proxy = sysproxy.is_active();
+        }
+        let ownership = sysproxy.check_active();
+        sysproxy.restore();
+        let stopped = child.kill().await;
+        drop(job);
+        let Err(error) = result else { return };
+        if ctrl.rx.is_closed() {
+            return;
+        }
+        let reason = match error {
+            CoreFailure::Fatal(message) => break message,
+            CoreFailure::AdapterLost(message) => message,
+        };
+        if let Err(error) = protection {
+            break format!("{reason}. {error}");
+        }
+        if let Err(error) = ownership {
+            break format!("{reason}. {error}");
+        }
+        if sysproxy.is_active() {
+            break format!("{reason}. Не удалось восстановить системный прокси Windows");
+        }
+        if let Err(error) = stopped {
+            break format!("{reason}. Не удалось остановить ядро (PID {pid}): {error}");
+        }
+        // A briefly working adapter must not reset the retry budget.
+        if snap.uptime_secs >= TUN_STABLE_UPTIME {
+            recoveries = 0;
+        }
+        let Some(&delay) = TUN_RECOVERY_DELAYS.get(recoveries) else {
+            break format!("{reason}. Попытки восстановления FjordTUN исчерпаны. Проверьте журнал ядра и wintun.dll.");
+        };
+        recoveries += 1;
+        snap = TelemetrySnapshot {
+            state: ConnState::Connecting,
+            tun_recovery: recoveries,
+            session_id,
+            server_id: snap.server_id,
+            route_mode: snap.route_mode,
+            mode_label: snap.mode_label,
+            tunnel_local: snap.tunnel_local,
+            tunnel_peer: snap.tunnel_peer,
+            endpoint: snap.endpoint,
+            mtu: snap.mtu,
+            ..TelemetrySnapshot::default()
+        };
+        emit(UiEvent::Telemetry(snap.clone()));
+        emit(UiEvent::Log(format!(
+            "{reason} · PID {pid} · восстановление FjordTUN {recoveries}/{} через {delay} с",
+            TUN_RECOVERY_DELAYS.len()
+        )));
+        if ctrl.block.active() {
+            emit(UiEvent::Log(
+                "FjordTUN · блокировка прямого трафика IPv4 и IPv6 активна".into(),
+            ));
+        }
+        match ctrl
+            .until_stop(time::sleep(Duration::from_secs(delay)))
+            .await
+        {
+            Ok(Some(())) => {}
+            Ok(None) => return,
+            Err(error) => break error,
+        }
+    };
+    let failure = match ctrl.block.set_recovering(false) {
+        Ok(()) => failure,
+        Err(error) => format!("{failure}. {error}"),
+    };
+    emit(UiEvent::Log(failure.clone()));
+    emit(UiEvent::Telemetry(TelemetrySnapshot {
+        session_id,
+        state: ConnState::Error(failure),
+        ..Default::default()
+    }));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn supervise_core<F>(
+    engine: CoreEngine,
+    mixed_port: u16,
+    controller_port: u16,
+    secret: &str,
+    enable_sysproxy: bool,
+    effective_tun: bool,
+    child: &mut tokio::process::Child,
+    sysproxy: &mut SystemProxyGuard,
+    snap: &mut TelemetrySnapshot,
+    ctrl: &mut SessionInbox,
+    emit: Arc<F>,
+) -> Result<(), CoreFailure>
+where
+    F: Fn(UiEvent) + Send + Sync + 'static,
+{
+    let session_id = snap.session_id;
+    let core_pid = child.id().unwrap_or_default();
 
     if let Some(stdout) = child.stdout.take() {
         let emit_log = emit.clone();
@@ -822,59 +1184,27 @@ async fn run_external_session<F>(
         });
     }
 
-    let mut ready_ver = None;
-    for _ in 0..30 {
-        if let Ok(Some(status)) = child.try_wait() {
-            let msg = format!(
-                "Ядро {} завершилось сразу после старта ({status}). Проверьте журнал.",
-                engine.label()
-            );
-            snap.state = ConnState::Error(msg.clone());
-            emit(UiEvent::Log(msg));
-            emit(UiEvent::Telemetry(snap));
-            return;
-        }
-        if let Ok(ver) = clash_api::get_version(controller_port, &secret).await {
-            ready_ver = Some(ver);
-            break;
-        }
-        time::sleep(Duration::from_millis(200)).await;
-    }
-
-    let Some(ver) = ready_ver else {
-        let _ = child.kill().await;
-        let msg = format!(
-            "Контроллер {} (127.0.0.1:{controller_port}) не ответил за 6 с",
-            engine.label()
-        );
-        snap.state = ConnState::Error(msg.clone());
-        emit(UiEvent::Log(msg));
-        emit(UiEvent::Telemetry(snap));
-        return;
-    };
-
     let probes = [Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(208, 67, 222, 222)];
-    let mut baseline = None;
-    if effective_tun {
-        match wait_for_routes("FjordTUN", &probes).await {
-            Ok(counters) => {
-                baseline = Some(counters);
-                snap.tun_active = true;
-                snap.ipv6_bypass = crate::sysinfo::ipv6_outside_tun();
-            }
-            Err(reason) => {
-                let _ = child.kill().await;
-                let msg = format!("TUN не запущен: {reason}. Проверьте журнал ядра и wintun.dll.");
-                snap.state = ConnState::Error(msg.clone());
-                emit(UiEvent::Log(msg));
-                emit(UiEvent::Telemetry(snap));
-                return;
-            }
-        }
-    }
-
-    let core_pid = child.id().unwrap_or_default();
     let setup = async {
+        let ver = wait_for_controller(controller_port, secret, || {
+            child.try_wait().ok().flatten().map(|status| {
+                format!(
+                    "Ядро {} завершилось сразу после старта ({status}). Проверьте журнал.",
+                    engine.label()
+                )
+            })
+        })
+        .await?;
+
+        let mut baseline = None;
+        if effective_tun {
+            baseline = Some(
+                wait_for_routes("FjordTUN", &probes)
+                    .await
+                    .map_err(|e| CoreFailure::tun("TUN не запущен", e))?,
+            );
+        }
+        let first_ready = Instant::now();
         for _ in 0..15 {
             if check_listeners(core_pid, &[controller_port, mixed_port]).is_ok() {
                 break;
@@ -882,39 +1212,61 @@ async fn run_external_session<F>(
             time::sleep(Duration::from_millis(100)).await;
         }
         check_listeners(core_pid, &[controller_port, mixed_port])?;
-        clash_api::select_checked(controller_port, &secret, "FJORD", selected.proxy_name()).await?;
-        clash_api::apply_mode(controller_port, &secret, route_mode).await?;
-        let delay =
-            verify_node(controller_port, &secret, selected.proxy_name(), route_mode).await?;
-        check_listeners(core_pid, &[controller_port, mixed_port])?;
-        if enable_sysproxy {
-            sysproxy.enable(&format!("127.0.0.1:{mixed_port}"))?;
+        clash_api::select_checked(controller_port, secret, "FJORD", &snap.tunnel_peer).await?;
+        clash_api::apply_mode(controller_port, secret, snap.route_mode).await?;
+        let delay = verify_node(controller_port, secret, &snap.tunnel_peer, snap.route_mode).await;
+
+        // A fast HTTPS probe can succeed just before Windows removes a new
+        // adapter. Count setup time towards the settling interval, even in Direct.
+        if effective_tun {
+            let remaining = TUN_START_SETTLE.saturating_sub(first_ready.elapsed());
+            if !remaining.is_zero() {
+                time::sleep(remaining).await;
+            }
         }
-        Ok::<_, String>(delay)
-    }
-    .await;
-    match setup {
-        Ok(delay) => snap.last_rtt_ms = delay,
-        Err(msg) => {
-            let _ = child.kill().await;
-            snap.tun_active = false;
-            snap.state = ConnState::Error(msg.clone());
-            emit(UiEvent::Log(msg));
-            emit(UiEvent::Telemetry(snap));
-            return;
+        check_listeners(core_pid, &[controller_port, mixed_port])?;
+        if effective_tun {
+            crate::sysinfo::tun_status("FjordTUN", &probes)
+                .map_err(|e| CoreFailure::tun("Повторная проверка TUN не пройдена", e))?;
+            snap.ipv6_bypass = crate::sysinfo::ipv6_outside_tun();
+        }
+        Ok::<_, CoreFailure>((ver, baseline, delay?))
+    };
+    let Some(result) = ctrl.until_stop(setup).await? else {
+        return Ok(());
+    };
+    let (ver, baseline, delay) = result?;
+    snap.last_rtt_ms = delay;
+    if enable_sysproxy {
+        sysproxy.enable(&format!("127.0.0.1:{mixed_port}"))?;
+        // WinINet notification can block. Recheck before reporting success.
+        if effective_tun {
+            crate::sysinfo::tun_status("FjordTUN", &probes)
+                .map_err(|e| CoreFailure::tun("TUN потерян при включении прокси", e))?;
         }
     }
 
+    ctrl.block.set_recovering(false)?;
     let started = Instant::now();
     snap.state = ConnState::Connected;
+    snap.tun_active = effective_tun;
     snap.handshake_ok = snap.last_rtt_ms.is_some();
     snap.core_version = ver.clone();
     snap.system_proxy_active = sysproxy.is_active();
-    let mut route_failures = 0;
+    let mut monitor = TunMonitor {
+        failures: 0,
+        baseline,
+    };
+    if snap.tun_recovery > 0 {
+        emit(UiEvent::Log(format!(
+            "FjordTUN восстановлен · PID {core_pid}"
+        )));
+        snap.tun_recovery = 0;
+    }
     emit(UiEvent::Log(format!(
         "Ядро запущено · {} ({ver}) · узел {}{}",
         engine.label(),
-        selected.proxy_name(),
+        snap.tunnel_peer,
         if snap.tun_active {
             " · FjordTUN: маршруты IPv4 проверены"
         } else {
@@ -928,145 +1280,39 @@ async fn run_external_session<F>(
     let mut last_stats_at = Instant::now();
     let mut prev_rx: u64 = 0;
     let mut prev_tx: u64 = 0;
-    type SwitchCheck = (
-        String,
-        String,
-        String,
-        RouteMode,
-        Result<Option<u32>, String>,
-    );
-    let mut switching: std::pin::Pin<Box<dyn std::future::Future<Output = SwitchCheck> + Send>> =
-        Box::pin(std::future::pending());
+    let mut switching: switching::Job<Step> = Box::pin(std::future::pending());
+    let mut committing = false;
+    let mut retired = std::collections::HashSet::new();
+    let mut cleanup: switching::Job<Result<usize, String>> = Box::pin(std::future::pending());
     type HealthResult = (String, RouteMode, Result<Option<u32>, String>);
     let mut health: std::pin::Pin<Box<dyn std::future::Future<Output = HealthResult> + Send>> =
         Box::pin(std::future::pending());
     let mut last_tick = SystemTime::now();
     let mut next_health = Instant::now() + Duration::from_secs(120);
+    let mut stats: switching::Job<Result<clash_api::ConnectionsResp, String>> =
+        Box::pin(std::future::pending());
+    let mut fetching = false;
+    let mut mode_job: switching::Job<ModeResult> = Box::pin(std::future::pending());
+    let mut changing_mode = false;
+    type Burst = (String, Result<u32, clash_api::DelayError>);
+    let mut burst: switching::Job<Burst> = Box::pin(std::future::pending());
     let mut stats_failures = 0;
     let mut ownership_check = Instant::now();
     loop {
         tokio::select! {
             biased;
-            msg = ctrl.recv() => {
-                match msg {
-                    None | Some(SessionMsg::Stop) => break,
-                    Some(SessionMsg::Burst) => {
-                        let name = snap.tunnel_peer.clone();
-                        match clash_api::delay_proxy(controller_port, &secret, &name, DELAY_TEST_URL, 5000).await {
-                            Ok(ms) => {
-                                snap.last_rtt_ms = Some(ms);
-                                emit(UiEvent::Log(format!("Проверка узла «{name}»: {ms} мс")));
-                            }
-                            Err(e) => emit(UiEvent::Log(format!("Проверка узла «{name}»: {e}"))),
-                        }
-                        emit(UiEvent::Telemetry(snap.clone()));
-                    }
-                    Some(SessionMsg::SwitchProxy { server_id, name, endpoint }) => {
-                        // Replacing the future cancels only a read-only delay probe. Never
-                        // cancel a selector write whose acknowledgement might be in flight.
-                        let token=secret.clone();
-                        let mode=snap.route_mode;
-                        switching=Box::pin(async move {
-                            let res=verify_node(controller_port,&token,&name,mode).await;
-                            (server_id,name,endpoint,mode,res)
-                        });
-                    }
-                    Some(SessionMsg::ToggleSysProxy { enable, mixed_port: mp }) => {
-                        let res=if enable {check_listeners(core_pid,&[mp,controller_port]).and_then(|_|sysproxy.enable(&format!("127.0.0.1:{mp}")))}  else {
-                            sysproxy.restore();
-                            if sysproxy.is_active(){Err("Не удалось восстановить системный прокси Windows".into())}else{Ok(())}
-                        };
-                        snap.system_proxy_active=sysproxy.is_active();
-                        emit(UiEvent::ProxyApplied{session_id,requested:enable,active:snap.system_proxy_active});
-                        emit(UiEvent::Telemetry(snap.clone()));
-                        if let Err(error)=res {emit(UiEvent::SessionWarning{session_id,error});}
-                    }
-                    Some(SessionMsg::SwitchMode(mode)) => {
-                        if mode!=snap.route_mode {
-                            let delay=if snap.route_mode==RouteMode::Direct {
-                                verify_node(controller_port,&secret,&snap.tunnel_peer,mode).await
-                            } else if mode==RouteMode::Direct {Ok(None)} else {Ok(snap.last_rtt_ms)};
-                            match delay {
-                                Err(error)=>emit(UiEvent::SessionWarning{session_id,error}),
-                                Ok(delay)=>match clash_api::apply_mode(controller_port,&secret,mode).await {
-                                    Ok(())=>{
-                                        snap.route_mode=mode;
-                                        snap.last_rtt_ms=delay;
-                                        snap.handshake_ok=delay.is_some();
-                                        emit(UiEvent::Log(format!("Режим маршрутизации: {}", mode.as_clash())));
-                                        emit(UiEvent::Telemetry(snap.clone()));
-                                    }
-                                    Err(error)=>{
-                                        if let Err(rollback)=clash_api::apply_mode(controller_port,&secret,snap.route_mode).await {
-                                            snap.state=ConnState::Error(format!("{error}. Не удалось восстановить режим: {rollback}"));
-                                            break;
-                                        }
-                                        emit(UiEvent::SessionWarning{session_id,error});
-                                    }
-                                },
-                            }
-                        }
-                    }
-                }
-            }
-            (server_id,name,endpoint,mode,verified) = &mut switching => {
-                switching=Box::pin(std::future::pending());
-                if mode != snap.route_mode {
-                    let token=secret.clone();
-                    let mode=snap.route_mode;
-                    switching=Box::pin(async move {
-                        let res=verify_node(controller_port,&token,&name,mode).await;
-                        (server_id,name,endpoint,mode,res)
-                    });
-                    continue;
-                }
-                        let outcome=match verified {
-                            Err(e)=>Err(e),
-                            Ok(delay)=>match clash_api::select_checked(controller_port,&secret,"FJORD",&name).await {
-                                Ok(())=>Ok(delay),
-                                Err(e)=>{
-                                    // A lost write acknowledgement is ambiguous. Reconfirm the previous node.
-                                    if let Err(rollback)=clash_api::select_checked(controller_port,&secret,"FJORD",&snap.tunnel_peer).await {
-                                        snap.state=ConnState::Error(format!("{e}. Не удалось восстановить выбор узла: {rollback}"));
-                                        break;
-                                    }
-                                    Err(e)
-                                }
-                            }
-                        };
-                        match outcome {
-                            Ok(delay)=>{
-                                snap.server_id=server_id;
-                                snap.tunnel_peer=name.clone();
-                                snap.endpoint=endpoint;
-                                snap.last_rtt_ms=delay;
-                                snap.handshake_ok=delay.is_some();
-                                emit(UiEvent::Log(format!("Переключено на «{name}»")));
-                                emit(UiEvent::Telemetry(snap.clone()));
-                            }
-                            Err(error)=>emit(UiEvent::SwitchFailed{session_id,server_id,error}),
-                        }
-
-            }
-            (peer,mode,result) = &mut health => {
-                health=Box::pin(std::future::pending());
-                if snap.tunnel_peer==peer && snap.route_mode==mode {
-                    match result {
-                        Ok(delay)=>{snap.handshake_ok=true;snap.last_rtt_ms=delay;}
-                        Err(error)=>{
-                            if snap.handshake_ok{emit(UiEvent::Log(error));}
-                            snap.handshake_ok=false;snap.last_rtt_ms=None;
-                            next_health=Instant::now()+Duration::from_secs(20);
-                        }
-                    }
-                    emit(UiEvent::Telemetry(snap.clone()));
-                }
-            }
+            // No controller I/O in tick handlers. Poll monitoring before queued work.
             _ = stats_tick.tick() => {
+                if effective_tun {
+                    monitor.observe(
+                        crate::sysinfo::tun_status("FjordTUN", &probes),
+                        &mut ctrl.block, snap, core_pid, emit.as_ref(),
+                    )?;
+                }
                 let resumed=last_tick.elapsed().is_ok_and(|d|d>Duration::from_secs(12));
                 last_tick=SystemTime::now();
                 if (resumed || Instant::now()>=next_health) && snap.route_mode!=RouteMode::Direct {
-                    let token=secret.clone();
+                    let token=secret.to_owned();
                     let peer=snap.tunnel_peer.clone();
                     let mode=snap.route_mode;
                     if resumed {snap.handshake_ok=false;emit(UiEvent::Telemetry(snap.clone()));}
@@ -1086,42 +1332,163 @@ async fn run_external_session<F>(
                     }
                 }
                 if let Ok(Some(status)) = child.try_wait() {
-                    let msg = format!("Ядро {} неожиданно остановилось ({status})", engine.label());
-                    sysproxy.restore();
-                    snap.state = ConnState::Error(msg.clone());
-                    snap.system_proxy_active = false;
-                    snap.tun_active = false;
-                    emit(UiEvent::Log(msg));
-                    emit(UiEvent::Telemetry(snap));
-                    return;
+                    return Err(format!("Ядро {} неожиданно остановилось ({status})", engine.label()).into());
                 }
-                if effective_tun {
-                    match crate::sysinfo::tun_status("FjordTUN", &probes) {
-                        Ok((rx, tx)) => {
-                            route_failures = 0;
-                            if baseline.is_some_and(|(r,t)| rx > r && tx > t) {
-                                emit(UiEvent::Log("FjordTUN: зарегистрирован трафик в обе стороны".into()));
-                                baseline = None;
-                            }
+                if IN_TRAY.load(Ordering::Relaxed) && last_stats_at.elapsed()<Duration::from_secs(4){continue;}
+                if !fetching {
+                    let token = secret.to_owned();
+                    stats = Box::pin(async move { clash_api::get_connections(controller_port, &token).await });
+                    fetching = true;
+                }
+            }
+            msg = ctrl.recv(committing || changing_mode) => {
+                match msg {
+                    None | Some(SessionMsg::Stop) => break,
+                    Some(SessionMsg::SetRecoveryBlock(enabled)) => ctrl.block.set_enabled(enabled)?,
+                    Some(SessionMsg::Burst) => {
+                        let name = snap.tunnel_peer.clone();
+                        let token = secret.to_owned();
+                        burst = Box::pin(async move {
+                            let result = clash_api::delay_proxy(controller_port, &token, &name, DELAY_TEST_URL, 5000).await;
+                            (name, result)
+                        });
+                    }
+                    Some(SessionMsg::SwitchProxy(target)) => {
+                        if target.server_id == snap.server_id {
+                            // Going back to the active card cancels an outstanding probe.
+                            switching = Box::pin(std::future::pending());
+                            snap.confirmed_switch = target.request;
+                            emit(UiEvent::Telemetry(snap.clone()));
+                        } else {
+                            switching = switching::probe(controller_port, secret, target, snap.route_mode);
                         }
-                        Err(reason) => {
-                            route_failures += 1;
-                            if route_failures >= 3 {
-                                let msg = format!("Потерян маршрут TUN: {reason}");
-                                sysproxy.restore();
-                                let _ = child.kill().await;
-                                snap.state = ConnState::Error(msg.clone());
-                                snap.tun_active = false;
-                                snap.system_proxy_active = false;
-                                emit(UiEvent::Log(msg));
-                                emit(UiEvent::Telemetry(snap));
-                                return;
-                            }
+                    }
+                    Some(SessionMsg::ToggleSysProxy { enable, mixed_port: mp }) => {
+                        let res=if enable {check_listeners(core_pid,&[mp,controller_port]).and_then(|_|sysproxy.enable(&format!("127.0.0.1:{mp}")))}  else {
+                            sysproxy.restore();
+                            if sysproxy.is_active(){Err("Не удалось восстановить системный прокси Windows".into())}else{Ok(())}
+                        };
+                        snap.system_proxy_active=sysproxy.is_active();
+                        emit(UiEvent::ProxyApplied{session_id,requested:enable,active:snap.system_proxy_active});
+                        emit(UiEvent::Telemetry(snap.clone()));
+                        if let Err(error)=res {emit(UiEvent::SessionWarning{session_id,error});}
+                    }
+                    Some(SessionMsg::SwitchMode(mode)) => {
+                        if mode != snap.route_mode {
+                            changing_mode = true;
+                            mode_job = Box::pin(change_mode(controller_port, secret.to_owned(), snap.tunnel_peer.clone(), snap.route_mode, mode, snap.last_rtt_ms));
                         }
                     }
                 }
-                if IN_TRAY.load(Ordering::Relaxed) && last_stats_at.elapsed()<Duration::from_secs(4){continue;}
-                if let Ok(conn_resp) = clash_api::get_connections(controller_port, &secret).await {
+            }
+            (name, result) = &mut burst => {
+                burst = Box::pin(std::future::pending());
+                if name == snap.tunnel_peer {
+                    match result {
+                        Ok(ms) => {
+                            snap.last_rtt_ms = Some(ms);
+                            emit(UiEvent::Log(format!("Проверка узла «{name}»: {ms} мс")));
+                            emit(UiEvent::Telemetry(snap.clone()));
+                        }
+                        Err(e) => emit(UiEvent::Log(format!("Проверка узла «{name}»: {e}"))),
+                    }
+                }
+            }
+            result = &mut mode_job, if changing_mode => {
+                changing_mode = false;
+                match result {
+                    ModeResult::Applied(mode, delay) => {
+                        snap.route_mode = mode;
+                        snap.last_rtt_ms = delay;
+                        snap.handshake_ok = delay.is_some();
+                        emit(UiEvent::Log(format!("Режим маршрутизации: {}", mode.as_clash())));
+                        emit(UiEvent::Telemetry(snap.clone()));
+                    }
+                    ModeResult::Rejected(error) => emit(UiEvent::SessionWarning{session_id,error}),
+                    ModeResult::Failed(error) => return Err(CoreFailure::Fatal(error)),
+                }
+            }
+            step = &mut switching, if !changing_mode => {
+                switching = Box::pin(std::future::pending());
+                committing = false;
+                match step {
+                    Step::Checked(target, mode, _) if mode != snap.route_mode => {
+                        switching = switching::probe(controller_port, secret, target, snap.route_mode);
+                    }
+                    Step::Checked(target, _, Ok(delay)) => {
+                        check_listeners(core_pid, &[controller_port, mixed_port])?;
+                        committing = true;
+                        switching = switching::commit(
+                            controller_port, secret, target, snap.tunnel_peer.clone(), delay,
+                        );
+                    }
+                    Step::Checked(target, _, Err(error)) | Step::Rejected(target, error) => {
+                        emit(UiEvent::SwitchFailed {
+                            session_id,
+                            request: target.request,
+                            server_id: target.server_id,
+                            error,
+                        });
+                    }
+                    Step::Unconfirmed(error) => return Err(CoreFailure::Fatal(error)),
+                    Step::Applied(target, delay) => {
+                        let previous = std::mem::replace(&mut snap.tunnel_peer, target.name);
+                        retired.insert(previous);
+                        retired.remove(&snap.tunnel_peer);
+                        snap.confirmed_switch = target.request;
+                        snap.server_id = target.server_id;
+                        snap.endpoint = target.endpoint;
+                        snap.mtu = target.mtu;
+                        snap.last_rtt_ms = delay;
+                        snap.handshake_ok = delay.is_some();
+                        health = Box::pin(std::future::pending());
+                        next_health = Instant::now() + Duration::from_secs(120);
+                        emit(UiEvent::Telemetry(snap.clone()));
+
+                        // Only after readback. A later selection supersedes any
+                        // unfinished cleanup, so the active peer is never swept.
+                        cleanup = Box::pin(std::future::pending());
+                        let action = if snap.route_mode == RouteMode::Direct {
+                            "прямой режим"
+                        } else if target.keep_connections {
+                            "старые соединения сохранены"
+                        } else {
+                            cleanup = switching::close_old(
+                                controller_port, secret, retired.clone(), snap.tunnel_peer.clone(),
+                            );
+                            "закрываем старые VPN-соединения"
+                        };
+                        emit(UiEvent::Log(format!("Выбран «{}» · {action}", snap.tunnel_peer)));
+                    }
+                }
+            }
+            result = &mut cleanup, if !committing => {
+                cleanup = Box::pin(std::future::pending());
+                match result {
+                    Ok(count) => emit(UiEvent::Log(format!("Закрыто старых VPN-соединений: {count}"))),
+                    Err(error) => emit(UiEvent::SessionWarning {
+                        session_id,
+                        error: format!("Сервер изменён, часть соединений могла остаться на прежнем узле. {error}"),
+                    }),
+                }
+            }
+            (peer,mode,result) = &mut health => {
+                health=Box::pin(std::future::pending());
+                if snap.tunnel_peer==peer && snap.route_mode==mode {
+                    match result {
+                        Ok(delay)=>{snap.handshake_ok=true;snap.last_rtt_ms=delay;}
+                        Err(error)=>{
+                            if snap.handshake_ok{emit(UiEvent::Log(error));}
+                            snap.handshake_ok=false;snap.last_rtt_ms=None;
+                            next_health=Instant::now()+Duration::from_secs(20);
+                        }
+                    }
+                    emit(UiEvent::Telemetry(snap.clone()));
+                }
+            }
+            response = &mut stats, if fetching => {
+                fetching = false;
+                if let Ok(conn_resp) = response {
                     stats_failures=0;
                     let now = Instant::now();
                     let dt = now.duration_since(last_stats_at).as_secs_f64().max(0.05);
@@ -1202,20 +1569,13 @@ async fn run_external_session<F>(
         }
     }
 
-    sysproxy.restore();
-    let _ = child.kill().await;
-    let _ = child.wait().await;
     if let ConnState::Error(msg) = &snap.state {
-        emit(UiEvent::Log(msg.clone()));
-        emit(UiEvent::Telemetry(TelemetrySnapshot {
-            session_id,
-            state: snap.state,
-            ..Default::default()
-        }));
+        return Err(CoreFailure::Fatal(msg.clone()));
     }
+    Ok(())
 }
 
-async fn wait_for_routes(name: &str, probes: &[Ipv4Addr]) -> Result<(u64, u64), String> {
+async fn wait_for_routes(name: &str, probes: &[Ipv4Addr]) -> Result<(u64, u64), TunError> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let result = crate::sysinfo::tun_status(name, probes);

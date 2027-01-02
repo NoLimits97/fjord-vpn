@@ -2,7 +2,14 @@
 
 All notable changes to Fjord VPN are documented in this file.
 
-## [0.6.1-rc.1] - Unreleased
+## [0.6.1-rc.2] - 2027-01-02
+
+- Added application routing presets: save, apply, rename and delete named rule sets from the Apps page, with duplicate-name protection on RU and EN.
+- Added in-place server switching within a profile without restarting TUN, the core or the proxy, with an option to keep existing connections during the switch.
+- Added automatic TUN recovery after adapter loss, with up to two core restarts, and an option to temporarily block direct traffic while recovering.
+- Fixed applying rule presets from the YAML tab, preset scrolling in narrow layouts and duplicate preset names across RU and EN.
+
+## [0.6.1-rc.1] - 2026-12-28
 
 - Added a Settings card for switching between standard and administrator mode with restart confirmation and creating a desktop shortcut that requests administrator rights.
 - Added saved custom HTTPS targets to individual and batch site checks.

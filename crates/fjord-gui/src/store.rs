@@ -90,6 +90,16 @@ pub struct AppRule {
     pub route: RoutePolicy,
 }
 
+/// Именованный профиль правил: снимок маршрута по умолчанию и правил приложений.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RulePreset {
+    pub id: String,
+    pub name: String,
+    pub default_route: RoutePolicy,
+    pub applications: Vec<AppRule>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RoutingConfig {
@@ -348,6 +358,10 @@ pub struct Settings {
     pub system_proxy: bool,
     #[serde(default)]
     pub enable_tun: bool,
+    #[serde(default)]
+    pub block_during_tun_recovery: bool,
+    #[serde(default)]
+    pub keep_connections_on_switch: bool,
     #[serde(default = "default_mixed_port")]
     pub mixed_port: u16,
     #[serde(default = "default_controller_port")]
@@ -424,6 +438,8 @@ impl Default for Settings {
             core_engine: CoreEngine::Mihomo,
             system_proxy: false,
             enable_tun: false,
+            block_during_tun_recovery: false,
+            keep_connections_on_switch: false,
             mixed_port: default_mixed_port(),
             controller_port: default_controller_port(),
             language_en: false,
@@ -457,8 +473,88 @@ pub struct AppState {
     pub servers: Vec<ServerEntry>,
     #[serde(default)]
     pub routing: RoutingConfig,
+    /// Именованные пресеты профилей правил (работа/дом и т.п.).
+    #[serde(default)]
+    pub rule_presets: Vec<RulePreset>,
+    /// Id пресета, применённого последним; пусто, если правила менялись вручную.
+    #[serde(default)]
+    pub active_rule_preset_id: String,
     #[serde(default)]
     pub settings: Settings,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PresetError {
+    Empty,
+    TooLong,
+    Duplicate,
+    Missing,
+}
+
+impl AppState {
+    /// An empty id creates a snapshot. Renaming never captures the current rules.
+    pub fn save_preset(&mut self, id: &str, raw: &str) -> Result<(), PresetError> {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Err(PresetError::Empty);
+        }
+        if name.chars().count() > 40 {
+            return Err(PresetError::TooLong);
+        }
+        let key = name.to_lowercase();
+        if self
+            .rule_presets
+            .iter()
+            .any(|p| p.id != id && p.name.to_lowercase() == key)
+        {
+            return Err(PresetError::Duplicate);
+        }
+        if !id.is_empty() {
+            let preset = self
+                .rule_presets
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or(PresetError::Missing)?;
+            preset.name = name.to_owned();
+            return Ok(());
+        }
+        let mut stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut id = format!("preset-{stamp}");
+        while self.rule_presets.iter().any(|p| p.id == id) {
+            stamp += 1;
+            id = format!("preset-{stamp}");
+        }
+        self.rule_presets.push(RulePreset {
+            id: id.clone(),
+            name: name.to_owned(),
+            default_route: self.routing.default_route,
+            applications: self.routing.applications.clone(),
+        });
+        self.active_rule_preset_id = id;
+        Ok(())
+    }
+
+    pub fn delete_preset(&mut self, id: &str) -> Option<String> {
+        let index = self.rule_presets.iter().position(|p| p.id == id)?;
+        if self.active_rule_preset_id == id {
+            self.active_rule_preset_id.clear();
+        }
+        Some(self.rule_presets.remove(index).name)
+    }
+
+    pub fn apply_preset(&mut self, id: &str) -> Option<String> {
+        if id.is_empty() || id == self.active_rule_preset_id {
+            return None;
+        }
+        let preset = self.rule_presets.iter().find(|p| p.id == id)?;
+        self.routing.default_route = preset.default_route;
+        self.routing.applications.clone_from(&preset.applications);
+        self.active_rule_preset_id.clone_from(&preset.id);
+        Some(preset.name.clone())
+    }
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -793,6 +889,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retaining_connections_is_opt_in() {
+        let mut profile = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(profile["keep_connections_on_switch"], false);
+        profile
+            .as_object_mut()
+            .unwrap()
+            .remove("keep_connections_on_switch");
+        let legacy: Settings = serde_json::from_value(profile.clone()).unwrap();
+        assert!(!legacy.keep_connections_on_switch);
+        profile["keep_connections_on_switch"] = true.into();
+        assert!(
+            serde_json::from_value::<Settings>(profile)
+                .unwrap()
+                .keep_connections_on_switch
+        );
+    }
+
+    #[test]
     fn legacy_work_is_removed_but_real_work_subscriptions_survive() {
         let dir = scratch_dir("demo-migration");
         let store = Store::new(dir.clone());
@@ -848,6 +962,62 @@ mod tests {
         ));
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn preset_names_trim_and_compare_in_both_languages() {
+        let mut s = AppState::default();
+        assert_eq!(s.save_preset("", "  "), Err(PresetError::Empty));
+        assert_eq!(
+            s.save_preset("", &"Я".repeat(41)),
+            Err(PresetError::TooLong)
+        );
+        s.save_preset("", " Дом ").unwrap();
+        let home = s.active_rule_preset_id.clone();
+        assert_eq!(s.rule_presets[0].name, "Дом");
+        assert_eq!(s.save_preset("", "дОМ"), Err(PresetError::Duplicate));
+        s.save_preset(&home, "ДОМ").unwrap();
+        s.save_preset("", "Work").unwrap();
+        assert_eq!(s.save_preset(&home, " work "), Err(PresetError::Duplicate));
+        assert_eq!(s.save_preset("unknown", "Test"), Err(PresetError::Missing));
+        assert_eq!(s.rule_presets[0].name, "ДОМ");
+        assert_eq!(s.rule_presets.len(), 2);
+        s.save_preset(&home, &"Я".repeat(40)).unwrap();
+    }
+
+    #[test]
+    fn preset_rename_and_delete_preserve_routing_across_restarts() {
+        let dir = scratch_dir("presets");
+        let store = Store::new(dir.clone());
+        let mut s: AppState = serde_json::from_str("{}").unwrap();
+        let original = s.routing.to_yaml();
+        s.save_preset("", "Home").unwrap();
+        let home = s.active_rule_preset_id.clone();
+        s.routing.applications.clear();
+        s.routing.default_route = RoutePolicy::Direct;
+        s.save_preset("", "Work").unwrap();
+        let work = s.active_rule_preset_id.clone();
+        s.save_preset(&home, "Дом").unwrap();
+        assert_eq!(s.active_rule_preset_id, work);
+        store.save(&s).unwrap();
+        let mut s = store.load();
+        assert_eq!(s.apply_preset(&home).as_deref(), Some("Дом"));
+        assert_eq!(s.routing.to_yaml(), original);
+        assert!(s.apply_preset(&home).is_none());
+        assert_eq!(s.delete_preset(&work).as_deref(), Some("Work"));
+        assert_eq!(s.active_rule_preset_id, home);
+        assert!(s.apply_preset(&work).is_none());
+        assert_eq!(s.delete_preset(&home).as_deref(), Some("Дом"));
+        assert!(s.delete_preset(&home).is_none());
+        store.save(&s).unwrap();
+        let s = store.load();
+        assert!(s.active_rule_preset_id.is_empty() && s.rule_presets.is_empty());
+        assert_eq!(s.routing.to_yaml(), original);
+        assert_eq!(
+            fs::read_to_string(store.routing_yaml_path()).unwrap(),
+            original
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

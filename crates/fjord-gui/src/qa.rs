@@ -1,5 +1,149 @@
-//! Opt-in release QA checks. These tests are ignored because they start real core processes
-//! and write preview buffers to a caller-selected directory.
+//! UI regression tests and opt-in release checks for previews and external cores.
+
+use slint::platform::{
+    self,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::ComponentHandle;
+use std::rc::Rc;
+
+fn headless_window() -> Rc<MinimalSoftwareWindow> {
+    struct Headless(Rc<MinimalSoftwareWindow>);
+    impl platform::Platform for Headless {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    window
+}
+
+// Exercise the actual Slint popup, not just the Rust save callback.
+// Coordinates are for the Windows layout with Segoe UI at 100%.
+#[cfg(windows)]
+#[test]
+fn preset_controls() {
+    use platform::{PointerEventButton, WindowEvent};
+    let window = headless_window();
+    let ui = crate::AppWindow::new().unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "fjord-presets-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut c = crate::Controller::new(crate::store::Store::new(dir.clone()), false);
+    c.current_page = 4;
+    c.state.active_profile_id = "qa".into();
+    c.state
+        .servers
+        .push(serde_json::from_str(r#"{"id":"server","profile_id":"qa","city":"qa"}"#).unwrap());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let ctrl = Rc::new(std::cell::RefCell::new(c));
+    crate::bind_rule_controls(&ui, &ctrl, &tx);
+    ui.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(920, 560));
+    ctrl.borrow().sync_ui(&ui);
+    let render = || {
+        platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+    };
+    let click = |x, y| {
+        render();
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    let type_text = |text: &str| {
+        for ch in text.chars() {
+            window.dispatch_event(WindowEvent::KeyPressed {
+                text: ch.to_string().into(),
+            });
+            window.dispatch_event(WindowEvent::KeyReleased {
+                text: ch.to_string().into(),
+            });
+        }
+    };
+    let original = ctrl.borrow().state.routing.to_yaml();
+    click(650., 86.); // Presets
+    click(475., 130.); // Add
+    click(250., 183.);
+    type_text("Дом");
+    click(850., 182.); // Create
+    let id = ctrl.borrow().state.active_rule_preset_id.clone();
+    assert!(!id.is_empty());
+    assert_eq!(ctrl.borrow().store.load().rule_presets[0].name, "Дом");
+    click(650., 143.);
+    click(585., 190.); // Rename
+    click(250., 183.);
+    type_text("а");
+    click(850., 182.);
+    assert_eq!(ctrl.borrow().store.load().rule_presets[0].name, "Дома");
+    assert_eq!(ctrl.borrow().state.active_rule_preset_id, id);
+
+    ui.invoke_set_default_route(0);
+    assert!(ctrl.borrow().state.active_rule_preset_id.is_empty());
+    ui.invoke_add_app_rule("other.exe".into(), 1);
+    assert_ne!(ctrl.borrow().state.routing.to_yaml(), original);
+    ctrl.borrow_mut().telemetry.state = crate::ConnState::Connected;
+    ui.set_apps_tab(1);
+    ui.invoke_apply_rule_preset(id.clone().into());
+    assert!(ctrl.borrow().rules_pending);
+    assert_eq!(ctrl.borrow().store.load().routing.to_yaml(), original);
+    assert_eq!(
+        std::fs::read_to_string(ctrl.borrow().store.routing_yaml_path()).unwrap(),
+        original
+    );
+    assert!(rx.is_empty());
+    click(810., 150.); // Apply now on YAML tab
+    let crate::ServiceCmd::ConnectExternal { routing, .. } = rx.try_recv().unwrap() else {
+        panic!("expected reconnect");
+    };
+    assert_eq!(routing.to_yaml(), original);
+    assert!(!ctrl.borrow().rules_pending);
+    ui.set_apps_tab(0);
+    click(650., 86.);
+    click(672., 132.); // Delete
+    click(770., 180.); // Cancel
+    assert_eq!(ctrl.borrow().state.active_rule_preset_id, id);
+    click(650., 86.);
+    click(672., 132.);
+    click(850., 180.); // Confirm
+    let saved = ctrl.borrow().store.load();
+    assert!(saved.rule_presets.is_empty() && saved.active_rule_preset_id.is_empty());
+    assert_eq!(saved.routing.to_yaml(), original);
+    assert!(rx.is_empty());
+
+    // The fixed footer must not obscure the last rows of a scrolling popup.
+    {
+        let mut c = ctrl.borrow_mut();
+        c.toast.clear();
+        for i in 1..=18 {
+            c.state.save_preset("", &format!("Preset {i}")).unwrap();
+        }
+        c.sync_ui(&ui);
+    }
+    click(650., 86.);
+    render();
+    let position = slint::LogicalPosition::new(415., 184.);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.,
+        delta_y: -1000.,
+    });
+    click(415., 244.);
+    let saved = ctrl.borrow().store.load();
+    assert_eq!(saved.active_rule_preset_id, saved.rule_presets[16].id);
+    std::fs::remove_dir_all(dir).unwrap();
+}
 
 #[tokio::test]
 #[ignore = "manual QA: requires real cores in ../../cores"]
@@ -150,26 +294,10 @@ async fn real_cores_apply_proxy_selection_and_route_mode() {
 #[test]
 #[ignore = "manual QA: writes raw RGBA UI previews to FJORD_PREVIEW_DIR"]
 fn headless_ui_previews() {
-    use slint::platform::{
-        self,
-        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
-    };
-    use slint::ComponentHandle;
-    use std::{path::PathBuf, rc::Rc};
-
-    struct Headless(Rc<MinimalSoftwareWindow>);
-    impl platform::Platform for Headless {
-        fn create_window_adapter(
-            &self,
-        ) -> Result<Rc<dyn platform::WindowAdapter>, slint::PlatformError> {
-            Ok(self.0.clone())
-        }
-    }
-
+    use std::path::PathBuf;
+    let window = headless_window();
     let output = PathBuf::from(std::env::var_os("FJORD_PREVIEW_DIR").expect("FJORD_PREVIEW_DIR"));
     std::fs::create_dir_all(&output).unwrap();
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = crate::AppWindow::new().unwrap();
     let mut controller =
         crate::Controller::new(crate::store::Store::new(output.join("mock")), true);

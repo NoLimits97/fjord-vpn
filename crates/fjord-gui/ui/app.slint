@@ -7,7 +7,7 @@ import {
     IconSun, IconMoon, IconRefresh, IconOrbitDots
 } from "icons.slint";
 import {
-    ServerItem, ServerGridRow, ProtoChipItem, ProfileItem, AppRuleItem, ProcessItem,
+    ServerItem, ServerGridRow, ProtoChipItem, ProfileItem, AppRuleItem, RulePresetItem, ProcessItem,
     LiveConnectionItem, SiteCheckItem,
     FlagIcon, FjordTextInput, OutlineButton, PrimaryButton, SegmentTab,
     FjordScaleSlider, HeroBanner, ServerCard, ServerListRow, FjordSwitch,
@@ -125,6 +125,61 @@ component NavItem inherits Rectangle {
     }
 }
 
+component NetworkOption inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> title;
+    in property <string> description;
+    callback toggled(bool);
+    background: Theme.bg;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: root.title;
+                font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink; wrap: word-wrap;
+            }
+            Text {
+                text: root.description;
+                font-size: Theme.fs-xs; color: Theme.mute; wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            FjordSwitch { checked <=> root.checked; toggled(v) => { root.toggled(v); } }
+        }
+    }
+}
+
+component TrafficSettings inherits VerticalLayout {
+    in-out property <bool> block;
+    in-out property <bool> keep;
+    callback set-block(bool);
+    callback set-keep(bool);
+    spacing: 10px;
+    NetworkOption {
+        checked <=> root.keep;
+        title: Theme.en ? "Keep connections when switching servers" : "Сохранять соединения при смене сервера";
+        description: root.keep
+            ? (Theme.en ? "Existing connections keep the previous IP. New VPN connections use the selected server." : "Открытые соединения сохраняют прежний IP. Новые VPN-соединения идут через выбранный сервер.")
+            : (Theme.en ? "Old VPN connections close after the switch. Apps may need to reconnect." : "После смены сервера старые VPN-соединения закрываются. Приложениям может потребоваться переподключение.");
+        toggled(v) => { root.set-keep(v); }
+    }
+    NetworkOption {
+        checked <=> root.block;
+        title: Theme.en ? "Block direct traffic during TUN recovery" : "Блокировать прямой трафик при восстановлении TUN";
+        description: Theme.en
+            ? "Blocks outbound connections on this PC, including LAN, except localhost and the VPN core. The block ends even if recovery fails."
+            : "На всём ПК блокируются исходящие подключения, включая локальную сеть. Исключения — localhost и ядро VPN. Блокировка снимается и при неудаче.";
+        toggled(v) => { root.set-block(v); }
+    }
+}
+
 component AccessSettings inherits VerticalLayout {
     in property <bool> admin;
     private property <bool> confirming: false;
@@ -195,6 +250,125 @@ component AccessSettings inherits VerticalLayout {
     }
 }
 
+component PresetButton inherits Rectangle {
+    in property <[RulePresetItem]> presets;
+    in property <length> window-height;
+    callback select-preset(string);
+    callback edit-preset(string, string, bool);
+
+    horizontal-stretch: 0;
+    height: Theme.ctrl-h-sm;
+    border-radius: 9px;
+    background: button.has-hover ? Theme.panel-hover : Theme.panel;
+    border-width: 1px;
+    border-color: button.has-hover ? Theme.accent : Theme.line;
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 10px; spacing: 7px;
+        Text {
+            text: Theme.en ? "Presets" : "Пресеты";
+            font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink-2; vertical-alignment: center;
+        }
+        VerticalLayout { alignment: center; IconChevronDown { color: Theme.mute; } }
+    }
+    button := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu-popup.show(); }
+    }
+
+    private property <length> item-height: max(38px, Theme.ctrl-h-sm + 4px);
+    private property <length> list-height: min(root.presets.length * root.item-height, 5 * root.item-height, root.window-height * 0.35);
+    menu-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        width: 360px * Theme.ui-scale-pct / 100;
+        height: root.list-height + Theme.ctrl-h-sm + 16px;
+        x: root.width - self.width;
+        y: root.height + 6px;
+        Rectangle {
+            width: 100%; height: 100%;
+            border-radius: 12px; background: Theme.panel;
+            border-width: 1px; border-color: Theme.accent;
+            VerticalLayout {
+                padding: 6px; spacing: 4px;
+                ScrollView {
+                    height: root.list-height;
+                    content-width: self.width;
+                    vertical-scrollbar-policy: as-needed;
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        for p in root.presets: HorizontalLayout {
+                            height: root.item-height;
+                            padding-right: 12px; spacing: 4px;
+                            Rectangle {
+                                border-radius: 8px;
+                                horizontal-stretch: 1; min-width: 0px;
+                                background: p.active ? Theme.tint : (pick.has-hover ? Theme.panel-hover : transparent);
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 8px; spacing: 6px;
+                                    Text {
+                                        text: p.name; font-size: Theme.fs-sm;
+                                        font-weight: p.active ? 700 : 600;
+                                        color: p.active ? Theme.accent : Theme.ink;
+                                        vertical-alignment: center; horizontal-stretch: 1;
+                                        min-width: 0px; overflow: elide;
+                                    }
+                                    if p.active: VerticalLayout {
+                                        alignment: center;
+                                        IconCheck { color: Theme.accent; }
+                                    }
+                                }
+                                pick := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.select-preset(p.id);
+                                        menu-popup.close();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                OutlineButton {
+                                    compact: true;
+                                    label: Theme.en ? "Rename" : "Переименовать";
+                                    clicked => {
+                                        root.edit-preset(p.id, p.name, false);
+                                        menu-popup.close();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                DeleteIconButton {
+                                    clicked => {
+                                        root.edit-preset(p.id, p.name, true);
+                                        menu-popup.close();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: Theme.ctrl-h-sm;
+                    border-radius: 8px;
+                    background: add.has-hover ? Theme.panel-hover : transparent;
+                    Text {
+                        x: 10px; text: Theme.en ? "+ Add" : "+ Добавить";
+                        font-size: Theme.fs-sm; font-weight: 700;
+                        color: Theme.accent; vertical-alignment: center;
+                    }
+                    add := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.edit-preset("", "", false);
+                            menu-popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Fjord VPN";
     icon: @image-url("../assets/fjord.svg");
@@ -225,7 +399,7 @@ export component AppWindow inherits Window {
     in property <string> quota-detail: "";
     property <string> pending-delete-profile: "";
     property <string> pending-delete-name: "";
-    changed current-page => { root.pending-delete-profile = ""; }
+    changed current-page => { root.pending-delete-profile = ""; root.preset-editing = false; }
     in-out property <int> ui-scale-pct <=> Theme.ui-scale-pct;
     in-out property <bool> lang-en <=> Theme.en;
     in-out property <int> current-page: 0; // 0 = Главная
@@ -298,6 +472,8 @@ export component AppWindow inherits Window {
     in property <string> cores-status-line: "";
     in-out property <bool> system-proxy-enabled: false;
     in-out property <bool> enable-tun: false;
+    in-out property <bool> block-during-tun-recovery: false;
+    in-out property <bool> keep-connections-on-switch: false;
     in property <bool> is-admin: false;
     in property <bool> tun-active: false;
     in property <bool> tray-available: true;
@@ -318,6 +494,22 @@ export component AppWindow inherits Window {
     in property <bool> rules-pending: false;
 
     in-out property <int> default-route-index: 1;
+    // Пресеты профилей правил (меню «Пресеты» на вкладках «Правила»/«YAML-конфиг»)
+    in property <[RulePresetItem]> rule-presets;
+    private property <string> preset-name-query;
+    private property <bool> stack-route: root.width < 700px * root.ui-scale-pct / 100;
+    private property <string> preset-edit-id;
+    private property <string> preset-error;
+    private property <bool> preset-deleting;
+    private property <bool> preset-editing;
+    function submit-preset() {
+        if root.preset-deleting {
+            root.delete-rule-preset(root.preset-edit-id);
+        } else {
+            root.preset-error = root.save-rule-preset(root.preset-edit-id, root.preset-name-query);
+        }
+        root.preset-editing = root.preset-error != "";
+    }
     in property <string> routing-yaml-preview: "";
     in property <string> routing-yaml-path: "";
     in property <string> data-dir-path: "";
@@ -363,6 +555,10 @@ export component AppWindow inherits Window {
     callback browse-exe-file();
     callback add-app-rule(string, int);
     callback remove-app-rule(int);
+    callback apply-rule-preset(string);
+    callback begin-preset-edit();
+    callback save-rule-preset(string, string) -> string;
+    callback delete-rule-preset(string);
     callback check-site(int);
     callback check-all-sites();
     callback add-site(string);
@@ -374,6 +570,8 @@ export component AppWindow inherits Window {
     callback set-core-engine(int);
     callback set-system-proxy(bool);
     callback set-enable-tun(bool);
+    callback set-recovery-block(bool);
+    callback set-keep-connections(bool);
     callback relaunch-as-admin();
     callback set-auto-check-updates(bool);
     callback set-include-beta-updates(bool);
@@ -964,7 +1162,7 @@ export component AppWindow inherits Window {
                                         clip: true;
                                         background: item.selected ? Theme.tint : (q-ta.has-hover ? Theme.panel-hover : Theme.bg);
                                         border-width: 1px;
-                                        border-color: item.selected ? Theme.accent : Theme.line;
+                                        border-color: item.switching ? Theme.gold : (item.selected ? Theme.accent : Theme.line);
                                         HorizontalLayout {
                                             padding-left: 13px; padding-right: 14px; spacing: 10px;
                                             VerticalLayout { alignment: center; FlagIcon { code: item.flag-code; } }
@@ -975,9 +1173,9 @@ export component AppWindow inherits Window {
                                                 vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide;
                                             }
                                             Text {
-                                                text: item.protocol;
+                                                text: item.switching ? (Theme.en ? "Switching…" : "Переход…") : item.protocol;
                                                 font-size: Theme.fs-xs; font-weight: 600;
-                                                color: Theme.mute; vertical-alignment: center;
+                                                color: item.switching ? Theme.gold : Theme.mute; vertical-alignment: center;
                                             }
                                             Text {
                                                 text: item.latency-ms == -2 ? "…" :
@@ -1437,20 +1635,112 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if root.apps-tab == 0: HorizontalLayout {
+                            // Правая группа: «Пресеты» + маршрут по умолчанию
+                            HorizontalLayout {
                                 spacing: 8px;
-                                if !root.narrow-layout: Text {
-                                    text: Theme.en ? "Default route:" : "По умолчанию:";
-                                    font-size: Theme.fs-xs;
-                                    font-weight: 600;
-                                    color: Theme.mute;
-                                    vertical-alignment: center;
+                                alignment: end;
+
+                                PresetButton {
+                                    presets: root.rule-presets;
+                                    window-height: root.height;
+                                    select-preset(id) => {
+                                        root.preset-editing = false;
+                                        root.apply-rule-preset(id);
+                                    }
+                                    edit-preset(id, name, deleting) => {
+                                        root.begin-preset-edit();
+                                        root.preset-edit-id = id;
+                                        root.preset-name-query = name;
+                                        root.preset-deleting = deleting;
+                                        root.preset-error = "";
+                                        root.preset-editing = true;
+                                    }
                                 }
-                                RoutePill { selected-index: root.default-route-index; changed(idx) => { root.set-default-route(idx); } }
+
+                                if root.apps-tab == 0 && !root.stack-route: HorizontalLayout {
+                                    spacing: 8px;
+                                    if !root.narrow-layout: Text {
+                                        text: Theme.en ? "Default route:" : "По умолчанию:";
+                                        font-size: Theme.fs-xs;
+                                        font-weight: 600;
+                                        color: Theme.mute;
+                                        vertical-alignment: center;
+                                    }
+                                    RoutePill { selected-index: root.default-route-index; changed(idx) => { root.set-default-route(idx); } }
+                                }
                             }
                         }
 
-                        // Вкладка 0: Правила приложений + пикер процессов (на всю ширину!)
+                        if root.apps-tab == 0 && root.stack-route: HorizontalLayout {
+                            alignment: space-between;
+                            Text { text: Theme.en ? "Default route" : "По умолчанию"; font-size: Theme.fs-sm; color: Theme.mute; vertical-alignment: center; }
+                            RoutePill { selected-index: root.default-route-index; changed(idx) => { root.set-default-route(idx); } }
+                        }
+
+                        if root.preset-editing: Rectangle {
+                            border-radius: 12px; background: Theme.panel;
+                            border-width: 1px; border-color: Theme.accent;
+                            VerticalLayout {
+                                padding: 12px; spacing: 8px;
+                                Text {
+                                    text: root.preset-deleting
+                                        ? (Theme.en ? "Delete “" + root.preset-name-query + "”? Current rules will stay in place."
+                                            : "Удалить «" + root.preset-name-query + "»? Текущие правила сохранятся.")
+                                        : root.preset-edit-id == ""
+                                            ? (Theme.en ? "Save current rules as a preset" : "Сохранить текущие правила как пресет")
+                                            : (Theme.en ? "Rename preset" : "Переименовать пресет");
+                                    font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    if !root.preset-deleting: FjordTextInput {
+                                        horizontal-stretch: 1;
+                                        placeholder: Theme.en ? "Name (up to 40 characters)" : "Название (до 40 символов)";
+                                        text <=> root.preset-name-query;
+                                        init => { self.focus(); }
+                                        edited(_) => { root.preset-error = ""; }
+                                        accepted(_) => { root.submit-preset(); }
+                                    }
+                                    if root.preset-deleting: Rectangle { horizontal-stretch: 1; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        OutlineButton {
+                                            label: Theme.en ? "Cancel" : "Отмена"; compact: true;
+                                            clicked => { root.preset-editing = false; }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PrimaryButton {
+                                            label: root.preset-deleting ? (Theme.en ? "Delete" : "Удалить")
+                                                : root.preset-edit-id == "" ? (Theme.en ? "Create" : "Создать") : (Theme.en ? "Save" : "Сохранить");
+                                            destructive: root.preset-deleting;
+                                            compact: true;
+                                            disabled: !root.preset-deleting && root.preset-name-query == "";
+                                            clicked => { root.submit-preset(); }
+                                        }
+                                    }
+                                }
+                                if root.preset-error != "": Text {
+                                    text: root.preset-error; color: Theme.danger; font-size: Theme.fs-sm; wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if root.rules-pending: Rectangle {
+                            border-radius: 11px; background: Theme.tint; border-width: 1px; border-color: Theme.accent;
+                            HorizontalLayout {
+                                padding: 11px; spacing: 10px; alignment: space-between;
+                                Text {
+                                    text: Theme.en ? "Rules saved. They take effect after reconnecting. Apply now will disconnect and reconnect." : "Правила сохранены. Вступят в силу при переподключении. «Применить сейчас» отключит и подключит VPN заново.";
+                                    font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink; wrap: word-wrap;
+                                    horizontal-stretch: 1; min-width: 0px;
+                                }
+                                PrimaryButton { label: Theme.en ? "Apply now" : "Применить сейчас"; compact: true; disabled: root.connecting; clicked => { root.apply-rules(); } }
+                            }
+                        }
+
+                        // Вкладка 0: правила приложений и выбор процессов
                         if root.apps-tab == 0: Rectangle {
                             border-radius: 16px; background: Theme.panel; border-width: 1px; border-color: Theme.line; clip: true;
                             VerticalLayout {
@@ -1460,23 +1750,10 @@ export component AppWindow inherits Window {
                                     text: Theme.en ? "App rules only apply in Rules mode." : "Правила приложений действуют только в режиме «Правила».";
                                     font-size: Theme.fs-sm; color: Theme.ink; wrap: word-wrap;
                                 }
-                                if root.narrow-layout: Text {
+                                if root.narrow-layout && !root.stack-route: Text {
                                     text: (Theme.en ? "Default route · " : "По умолчанию · ") + (root.default-route-index == 1 ? (Theme.en ? "VPN" : "Через VPN") : (Theme.en ? "Direct" : "Напрямую"));
                                     font-size: Theme.fs-xs; color: Theme.mute;
                                 }
-                                if root.rules-pending: Rectangle {
-                                    border-radius: 11px; background: Theme.tint; border-width: 1px; border-color: Theme.accent;
-                                    HorizontalLayout {
-                                        padding: 11px; spacing: 10px; alignment: space-between;
-                                        Text {
-                                            text: Theme.en ? "Rules saved. They take effect after reconnecting. Apply now will disconnect and reconnect." : "Правила сохранены. Вступят в силу при переподключении. «Применить сейчас» отключит и подключит VPN заново.";
-                                            font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink; wrap: word-wrap;
-                                            horizontal-stretch: 1; min-width: 0px;
-                                        }
-                                        PrimaryButton { label: Theme.en ? "Apply now" : "Применить сейчас"; compact: true; disabled: root.connecting; clicked => { root.apply-rules(); } }
-                                    }
-                                }
-
                                 // Кнопки импорта из процессов и выбора пути .exe
                                 HorizontalLayout {
                                     spacing: 8px;
@@ -1909,6 +2186,12 @@ export component AppWindow inherits Window {
                                             }
                                         }
 
+                                        TrafficSettings {
+                                            keep <=> root.keep-connections-on-switch;
+                                            block <=> root.block-during-tun-recovery;
+                                            set-keep(v) => { root.set-keep-connections(v); }
+                                            set-block(v) => { root.set-recovery-block(v); }
+                                        }
                                         AccessSettings { admin: root.is-admin; restart => { root.relaunch-as-admin(); } shortcut => { root.create-admin-shortcut(); } }
                                     }
                                 }
@@ -2265,6 +2548,12 @@ export component AppWindow inherits Window {
                                             Text { text: Theme.en ? "TUN Mode (FjordTUN)" : "Режим TUN (FjordTUN)"; font-size: Theme.fs-sm; font-weight: 700; color: Theme.ink; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
                                             VerticalLayout { alignment: center; FjordSwitch { checked <=> root.enable-tun; toggled(v) => { root.set-enable-tun(v); } } }
                                         }
+                                    }
+                                    TrafficSettings {
+                                        keep <=> root.keep-connections-on-switch;
+                                        block <=> root.block-during-tun-recovery;
+                                        set-keep(v) => { root.set-keep-connections(v); }
+                                        set-block(v) => { root.set-recovery-block(v); }
                                     }
                                     AccessSettings { admin: root.is-admin; restart => { root.relaunch-as-admin(); } shortcut => { root.create-admin-shortcut(); } }
                                 }

@@ -35,6 +35,8 @@ pub struct ConnectionsResp {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawConnection {
+    #[serde(default, deserialize_with = "connection_id")]
+    pub id: String,
     #[serde(default)]
     pub metadata: ConnMetadata,
     #[serde(default)]
@@ -47,6 +49,15 @@ pub struct RawConnection {
     pub rule: String,
     #[serde(rename = "rulePayload", default)]
     pub rule_payload: String,
+}
+
+// A controller without usable flow IDs must not break session telemetry.
+fn connection_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(id) => id,
+        serde_json::Value::Number(id) if id.is_u64() => id.to_string(),
+        _ => String::new(),
+    })
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -368,6 +379,25 @@ pub async fn get_connections(port: u16, secret: &str) -> Result<ConnectionsResp,
     serde_json::from_slice(&body).map_err(|e| format!("JSON connections: {e}"))
 }
 
+/// Only address an individual flow. An empty ID would target the entire table.
+pub async fn close_connection(port: u16, secret: &str, id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Некорректный ID соединения".into());
+    }
+    let path = format!("/connections/{id}");
+    let (status, _) =
+        request_local(port, secret, "DELETE", &path, None, Duration::from_secs(2)).await?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(format!("Закрытие соединения: HTTP {status}"))
+    }
+}
+
 #[derive(Debug)]
 struct SiteError {
     message: String,
@@ -474,7 +504,7 @@ async fn site_attempt(proxy_port: Option<u16>, host: &str, path: &str) -> Result
                 _ => None,
             })
             .ok_or_else(|| "DNS: нет IPv4".to_string())?;
-        crate::sysinfo::tun_status("FjordTUN", &[*dest.ip()])?;
+        crate::sysinfo::tun_status("FjordTUN", &[*dest.ip()]).map_err(|e| e.to_string())?;
         time::timeout(timeout, TcpStream::connect(dest))
             .await
             .map_err(|_| SiteError::timeout("TCP"))?
